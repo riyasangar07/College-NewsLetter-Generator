@@ -1,3 +1,23 @@
+
+function getActiveDepartmentId() {
+    return state.adminEditingDepartment || (state.currentUser && state.currentUser.department_id) || '';
+}
+
+function getCookie(name) {
+    let cookieValue = null;
+    if (document.cookie && document.cookie !== '') {
+        const cookies = document.cookie.split(';');
+        for (let i = 0; i < cookies.length; i++) {
+            const cookie = cookies[i].trim();
+            if (cookie.substring(0, name.length + 1) === (name + '=')) {
+                cookieValue = decodeURIComponent(cookie.substring(name.length + 1));
+                break;
+            }
+        }
+    }
+    return cookieValue;
+}
+
 // DKTE YCP Diploma Newsletter Portal - Application Engine
 
 // Global State
@@ -70,6 +90,10 @@ function navigateTo(viewName, params = {}) {
         loadDepartmentDashboard(params.code);
     } else if (viewName === 'admin-dashboard') {
         loadAdminDashboard();
+    } else if (viewName === 'office-dashboard') {
+        loadOfficeDashboard();
+    } else if (viewName === 'temp-dashboard') {
+        loadTempDashboard();
     } else if (viewName === 'staff-dashboard') {
         loadStaffDashboard();
     } else if (viewName === 'contact-general') {
@@ -207,9 +231,11 @@ async function checkAuthStatus() {
 
 function renderAuthNavbar(isLoggedIn) {
     if (isLoggedIn && state.currentUser) {
-        const dashboardBtn = state.currentUser.role === 'SUPER_ADMIN' 
-            ? `<button onclick="navigateTo('admin-dashboard')" class="px-4 py-2 text-xs font-semibold bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white rounded-xl shadow-md transition-all flex items-center gap-1.5"><i data-lucide="shield-check" class="w-3.5 h-3.5"></i> Admin Panel</button>`
-            : `<button onclick="navigateTo('staff-dashboard')" class="px-4 py-2 text-xs font-semibold bg-gradient-to-r from-blue-700 to-blue-800 hover:from-blue-800 hover:to-blue-950 text-white rounded-xl shadow-md transition-all flex items-center gap-1.5"><i data-lucide="sliders" class="w-3.5 h-3.5"></i> Staff Dashboard (${state.currentUser.department_code})</button>`;
+        const dashboardBtn = (state.currentUser.role === 'MAIN_ADMIN' || state.currentUser.role === 'PRINCIPAL')
+            ? `<button onclick="navigateTo('admin-dashboard')" class="px-4 py-2 text-xs font-semibold bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white rounded-xl shadow-md transition-all flex items-center gap-1.5"><i data-lucide="shield-check" class="w-3.5 h-3.5"></i> ${state.currentUser.role === 'PRINCIPAL' ? 'Principal Dashboard' : 'Super Admin Panel'}</button>`
+            : (state.currentUser.role === 'OFFICE_DEAN' 
+                ? `<button onclick="navigateTo('office-dashboard')" class="px-4 py-2 text-xs font-semibold bg-gradient-to-r from-blue-700 to-blue-800 hover:from-blue-800 hover:to-blue-950 text-white rounded-xl shadow-md transition-all flex items-center gap-1.5"><i data-lucide="building" class="w-3.5 h-3.5"></i> Office Dashboard</button>`
+                : `<button onclick="navigateTo('staff-dashboard')" class="px-4 py-2 text-xs font-semibold bg-gradient-to-r from-blue-700 to-blue-800 hover:from-blue-800 hover:to-blue-950 text-white rounded-xl shadow-md transition-all flex items-center gap-1.5"><i data-lucide="sliders" class="w-3.5 h-3.5"></i> ${state.currentUser.role} Dashboard ${state.currentUser.department_code ? '(' + state.currentUser.department_code + ')' : ''}</button>`);
 
         const navHtml = `
             <div class="flex items-center gap-3">
@@ -222,9 +248,11 @@ function renderAuthNavbar(isLoggedIn) {
         elements.authNavContainer.innerHTML = navHtml;
         elements.mobileAuthContainer.innerHTML = `
             <div class="w-full space-y-2">
-                ${state.currentUser.role === 'SUPER_ADMIN' 
-                    ? `<button onclick="toggleMobileMenu(); navigateTo('admin-dashboard')" class="w-full py-2.5 bg-orange-500 text-white rounded-xl text-xs font-semibold">Admin Panel</button>`
-                    : `<button onclick="toggleMobileMenu(); navigateTo('staff-dashboard')" class="w-full py-2.5 bg-blue-700 text-white rounded-xl text-xs font-semibold">Staff Dashboard</button>`
+                ${(state.currentUser.role === 'MAIN_ADMIN' || state.currentUser.role === 'PRINCIPAL') 
+                    ? `<button onclick="toggleMobileMenu(); navigateTo('admin-dashboard')" class="w-full py-2.5 bg-orange-500 text-white rounded-xl text-xs font-semibold">${state.currentUser.role === 'PRINCIPAL' ? 'Principal Dashboard' : 'Super Admin Panel'}</button>`
+                    : (state.currentUser.role === 'OFFICE_DEAN'
+                        ? `<button onclick="toggleMobileMenu(); navigateTo('office-dashboard')" class="w-full py-2.5 bg-blue-700 text-white rounded-xl text-xs font-semibold">Office Dashboard</button>`
+                        : `<button onclick="toggleMobileMenu(); navigateTo('staff-dashboard')" class="w-full py-2.5 bg-blue-700 text-white rounded-xl text-xs font-semibold">${state.currentUser.role} Dashboard</button>`)
                 }
                 <button onclick="toggleMobileMenu(); handleLogout()" class="w-full py-2.5 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-semibold">Log Out</button>
             </div>
@@ -255,7 +283,7 @@ async function handleLoginSubmit(event) {
     try {
         const response = await fetch('/api/auth/login/', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
             body: JSON.stringify(payload)
         });
 
@@ -266,10 +294,14 @@ async function handleLoginSubmit(event) {
             renderAuthNavbar(true);
             form.reset();
             
-            if (data.user.role === 'SUPER_ADMIN') {
+            if ((data.user.role === 'MAIN_ADMIN' || data.user.role === 'PRINCIPAL')) {
                 navigateTo('admin-dashboard');
-            } else {
+            } else if (data.user.role === 'EDITOR' || data.user.role === 'HOD' || data.user.role === 'FACULTY') {
                 navigateTo('staff-dashboard');
+            } else if (data.user.role === 'OFFICE_DEAN') {
+                navigateTo('office-dashboard');
+            } else {
+                navigateTo('temp-dashboard');
             }
         } else {
             const err = await response.json();
@@ -282,7 +314,7 @@ async function handleLoginSubmit(event) {
 
 async function handleLogout() {
     try {
-        const response = await fetch('/api/auth/logout/', { method: 'POST' });
+        const response = await fetch('/api/auth/logout/', { method: 'POST', headers: {'X-CSRFToken': getCookie('csrftoken')} });
         if (response.ok) {
             state.currentUser = null;
             showToast('Logged out successfully.', 'success');
@@ -333,6 +365,58 @@ function populateContactDeptDropdown() {
 // ==========================================
 function renderLanding() {
     const grid = document.getElementById('departments-cards-grid');
+
+    // Fetch and render global announcements
+    fetch('/api/public/global_items/')
+        .then(res => res.json())
+        .then(data => {
+            const section = document.getElementById('global-announcements-section');
+            const noticesCont = document.getElementById('global-notices-container');
+            const downloadsCont = document.getElementById('global-downloads-container');
+            
+            if (section && noticesCont && downloadsCont) {
+                if (data.notices.length > 0 || data.downloads.length > 0) {
+                    section.classList.remove('hidden');
+                    
+                    if (data.notices.length > 0) {
+                        noticesCont.innerHTML = data.notices.map(n => `
+                            <div class="p-4 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-100 dark:border-slate-800">
+                                <div class="flex justify-between items-start mb-2">
+                                    <h4 class="text-sm font-bold text-slate-800 dark:text-slate-200">${n.title}</h4>
+                                    <span class="text-[10px] font-bold text-slate-400 bg-white dark:bg-slate-800 px-2 py-1 rounded">${n.date}</span>
+                                </div>
+                                <p class="text-xs text-slate-600 dark:text-slate-400 whitespace-pre-wrap">${n.content}</p>
+                                ${n.file_attachment ? `<a href="${n.file_attachment}" target="_blank" class="inline-flex items-center gap-1 text-[10px] font-bold text-blue-600 dark:text-orange-400 mt-2 hover:underline"><i data-lucide="external-link" class="w-3 h-3"></i> View Attachment</a>` : ''}
+                            </div>
+                        `).join('');
+                    } else {
+                        noticesCont.innerHTML = '<div class="p-4 text-xs text-slate-400 text-center">No announcements right now.</div>';
+                    }
+                    
+                    if (data.downloads.length > 0) {
+                        downloadsCont.innerHTML = data.downloads.map(d => `
+                            <div class="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-100 dark:border-slate-800 hover:border-blue-500/50 transition-colors">
+                                <div class="flex items-center gap-3">
+                                    <div class="w-8 h-8 rounded-lg bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center text-blue-600 dark:text-blue-400">
+                                        <i data-lucide="file-text" class="w-4 h-4"></i>
+                                    </div>
+                                    <div>
+                                        <h4 class="text-xs font-bold text-slate-800 dark:text-slate-200">${d.title}</h4>
+                                        <p class="text-[10px] text-slate-500">${d.category}</p>
+                                    </div>
+                                </div>
+                                <a href="${d.file}" target="_blank" class="p-2 text-slate-400 hover:text-blue-600 dark:hover:text-blue-400"><i data-lucide="download" class="w-4 h-4"></i></a>
+                            </div>
+                        `).join('');
+                    } else {
+                        downloadsCont.innerHTML = '<div class="p-4 text-xs text-slate-400 text-center">No forms available.</div>';
+                    }
+                    
+                    if (window.lucide) window.lucide.createIcons();
+                }
+            }
+        });
+
     if (!grid) return;
 
     if (state.departments.length === 0) {
@@ -342,17 +426,17 @@ function renderLanding() {
 
     // Set fallback local department images for beautiful aesthetics
     const images = {
-        'CSE': 'https://images.unsplash.com/photo-1517694712202-14dd9538aa97?auto=format&fit=crop&w=600&q=80',
-        'AIML': 'https://images.unsplash.com/photo-1677442136019-21780efad99a?auto=format&fit=crop&w=600&q=80',
-        'ENTC': 'https://images.unsplash.com/photo-1517420784867-114f6e4d89a4?auto=format&fit=crop&w=600&q=80',
-        'MECH': 'https://images.unsplash.com/photo-1537462715879-360eeb61a0bc?auto=format&fit=crop&w=600&q=80',
-        'CIVIL': 'https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=600&q=80',
-        'EE': 'https://images.unsplash.com/photo-1473341304170-971dccb5ac1e?auto=format&fit=crop&w=600&q=80',
-        'MECHATRONICS': 'https://images.unsplash.com/photo-1485827404703-89b55fcc595e?auto=format&fit=crop&w=600&q=80',
+        'CSE': '/static/images/cse.jpg',
+        'AIML': '/static/images/aiml.jpg',
+        'ENTC': '/static/images/entc.jpg',
+        'MECH': '/static/images/mech.jpg',
+        'CIVIL': '/static/images/civil.jpg',
+        'EE': '/static/images/ee.jpg',
+        'MECHATRONICS': '/static/images/mechatronics.jpg',
     };
 
     grid.innerHTML = state.departments.map(dept => {
-        const bgImg = dept.logo || images[dept.code] || 'https://images.unsplash.com/photo-1562774053-701939374585?auto=format&fit=crop&w=600&q=80';
+        const bgImg = dept.logo || images[dept.code] || '/static/images/cse.jpg';
         return `
             <div class="group relative flex flex-col h-[320px] bg-slate-900 text-white rounded-2xl overflow-hidden shadow-lg hover-lift">
                 <!-- Background Image Overlay -->
@@ -516,7 +600,7 @@ async function submitGeneralContact(event) {
     try {
         const response = await fetch('/api/contact/', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
             body: JSON.stringify(payload)
         });
 
@@ -580,13 +664,10 @@ function renderDeptDashboardSidebar() {
 
     const tabs = [
         { id: 'about', label: 'About & Vision', icon: 'info' },
+        { id: 'activities', label: 'Activities & News', icon: 'activity' },
+        { id: 'students', label: 'Students / Roll Call', icon: 'graduation-cap' },
         { id: 'faculty', label: 'Faculty & HOD', icon: 'users' },
-        { id: 'labs', label: 'Laboratories', icon: 'terminal' },
-        { id: 'newsletters', label: 'Newsletters', icon: 'newspaper' },
-        { id: 'events', label: 'Events & Workshops', icon: 'calendar' },
-        { id: 'placements', label: 'Placements', icon: 'award' },
-        { id: 'notices', label: 'Notices', icon: 'bell' },
-        { id: 'downloads', label: 'Downloads / PDFs', icon: 'file-text' }
+        { id: 'placements', label: 'Placements', icon: 'award' }
     ];
 
     sidebarNav.innerHTML = tabs.map(tab => `
@@ -627,6 +708,10 @@ function renderDeptDashboardPanel() {
                     <h3 class="text-lg font-bold text-slate-900 dark:text-white">Department Overview</h3>
                     <p class="text-xs font-medium text-slate-500 dark:text-slate-400 leading-relaxed">${dept.overview || 'Welcome to our department.'}</p>
                 </div>
+                  
+                  <div id="public-dept-docs-container" class="grid grid-cols-1 md:grid-cols-3 gap-6 pt-4 border-t border-slate-100 dark:border-slate-800">
+                      <!-- Docs will load here -->
+                  </div>
                 
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
                     <div class="p-6 rounded-2xl bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 shadow-sm space-y-3">
@@ -642,7 +727,42 @@ function renderDeptDashboardPanel() {
         `;
     }
 
-    else if (state.activeDashboardTab === 'faculty') {
+    else if (state.activeDashboardTab === 'students') {
+        panels.innerHTML = `
+            <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm animate-fade-in">
+                <div class="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-100 dark:border-slate-800 pb-4 mb-6 gap-4">
+                    <h3 class="text-xl font-black text-slate-900 dark:text-white uppercase tracking-widest">Students Roll Call</h3>
+                    <div class="flex gap-2 w-full md:w-auto">
+                        <select id="public-class-select" onchange="loadPublicStudents()" class="px-4 py-2 border rounded-xl dark:bg-slate-900 dark:border-slate-700 text-sm font-bold shadow-sm">
+                            <option value="FY">FY (First Year)</option>
+                            <option value="SY">SY (Second Year)</option>
+                            <option value="TY">TY (Third Year)</option>
+                        </select>
+                        <div class="relative flex-1 md:w-64">
+                            <input type="text" id="public-student-search" onkeyup="filterPublicStudents()" placeholder="Search Name or Enroll No..." class="w-full pl-10 pr-4 py-2 border rounded-xl dark:bg-slate-900 dark:border-slate-700 text-sm shadow-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                            <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-2.5"></i>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm">
+                    <table class="w-full text-left text-sm text-slate-600 dark:text-slate-400">
+                        <thead class="bg-slate-50 dark:bg-slate-800/50 text-xs uppercase font-bold text-slate-700 dark:text-slate-300">
+                            <tr>
+                                <th class="px-6 py-4 w-20 text-center">Roll No</th>
+                                <th class="px-6 py-4">Student Name</th>
+                                <th class="px-6 py-4">Enrollment No</th>
+                            </tr>
+                        </thead>
+                        <tbody id="public-student-list" class="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                            <tr><td colspan="3" class="px-6 py-8 text-center text-slate-500">Loading students...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        `;
+        loadPublicStudents();
+    } else if (state.activeDashboardTab === 'faculty') {
         const hod = data.faculties.find(f => f.is_hod);
         const regularFaculty = data.faculties.filter(f => !f.is_hod);
 
@@ -836,6 +956,69 @@ function renderDeptDashboardPanel() {
         `;
     }
 
+    else if (state.activeDashboardTab === 'activities') {
+        panels.innerHTML = `
+            <div class="space-y-6 animate-fade-in">
+                <div class="flex items-center justify-between mb-4">
+                    <h3 class="text-lg font-bold text-slate-900 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2">Activities & News</h3>
+                </div>
+                <div id="dept-activities-list" class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <p class="text-slate-500 col-span-full">Loading activities...</p>
+                </div>
+            </div>
+        `;
+        
+        Promise.all([
+            fetch(`/api/expert-lectures/?status=APPROVED&department=${dept.id}`),
+            fetch(`/api/industrial-visits/?status=APPROVED&department=${dept.id}`),
+            fetch(`/api/cocurricular/?status=APPROVED&department=${dept.id}`),
+            fetch(`/api/extracurricular/?status=APPROVED&department=${dept.id}`)
+        ])
+        .then(responses => Promise.all(responses.map(r => r.ok ? r.json() : [])))
+        .then(dataArrays => {
+            let activities = [];
+            dataArrays[0].forEach(item => activities.push({ ...item, _typeLabel: 'Expert Lecture', _title: item.topic, _desc: `Conducted by <span class="font-semibold text-slate-800 dark:text-slate-200">${item.name_of_expert}</span>`, date_of_lecture: item.date_of_lecture }));
+            dataArrays[1].forEach(item => activities.push({ ...item, _typeLabel: 'Industrial Visit', _title: item.name_of_industry, _desc: `Beneficiaries: <span class="font-semibold text-slate-800 dark:text-slate-200">${item.no_of_beneficiary}</span>`, date_of_lecture: item.date_of_visit }));
+            dataArrays[2].forEach(item => activities.push({ ...item, _typeLabel: 'Co-Curricular', _title: item.type_of_activity, _desc: `Participant: <span class="font-semibold text-slate-800 dark:text-slate-200">${item.name_and_enrollno}</span>`, date_of_lecture: item.date }));
+            dataArrays[3].forEach(item => activities.push({ ...item, _typeLabel: 'Extra-Curricular', _title: item.type_of_activity, _desc: `Participant: <span class="font-semibold text-slate-800 dark:text-slate-200">${item.name_and_enrollno}</span>`, date_of_lecture: item.date }));
+            
+            activities.sort((a, b) => b.id - a.id);
+
+                const list = document.getElementById('dept-activities-list');
+                if (!list) return;
+                
+                if (activities.length === 0) {
+                    list.innerHTML = `<div class="col-span-full p-8 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl"><p class="text-slate-500">No recent activities reported.</p></div>`;
+                    return;
+                }
+                
+                list.innerHTML = activities.map(item => `
+                    <div class="bg-white dark:bg-dkte-darkCard border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow relative overflow-hidden group">
+                        <div class="absolute top-0 left-0 w-1 h-full bg-orange-500"></div>
+                        <div class="flex items-center gap-3 mb-3">
+                            <div class="w-8 h-8 rounded-full bg-orange-500/10 flex items-center justify-center text-orange-500">
+                                <i data-lucide="mic" class="w-4 h-4"></i>
+                            </div>
+                            <div>
+                                <span class="text-[10px] font-bold text-slate-500 uppercase tracking-widest">${item.department_name}</span>
+                                <p class="text-xs font-semibold text-slate-800 dark:text-slate-200">${item._typeLabel || 'Expert Lecture'}</p>
+                            </div>
+                        </div>
+                        <h4 class="text-sm font-bold text-slate-900 dark:text-white mb-2 leading-snug">"${item._title || item.topic}"</h4>
+                        <p class="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 mb-3">${item._desc || `Conducted by <span class="font-semibold text-slate-800 dark:text-slate-200">${item.name_of_expert}</span> for ${item.year_semester} students.`}</p>
+                        <div class="flex items-center justify-between mt-auto">
+                            <span class="text-[10px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded">Date: ${item.date_of_lecture}</span>
+                        </div>
+                    </div>
+                `).join('');
+                if (window.lucide) window.lucide.createIcons();
+            })
+            .catch(err => {
+                const list = document.getElementById('dept-activities-list');
+                if (list) list.innerHTML = `<p class="text-red-500 col-span-full">Failed to load activities.</p>`;
+            });
+    }
+    
     else if (state.activeDashboardTab === 'placements') {
         let plcHtml = `<div class="col-span-full py-10 text-center text-slate-400">No placements recorded.</div>`;
         if (data.placements.length > 0) {
@@ -946,12 +1129,27 @@ function renderDeptDashboardPanel() {
 // SUPER ADMIN DASHBOARD
 // ==========================================
 async function loadAdminDashboard() {
-    if (!state.currentUser || state.currentUser.role !== 'SUPER_ADMIN') {
-        showToast('Access Denied. Admin privileges required.', 'error');
+    if (!state.currentUser || !(state.currentUser.role === 'MAIN_ADMIN' || state.currentUser.role === 'PRINCIPAL')) {
+        showToast('Access Denied. Main Admin privileges required.', 'error');
         navigateTo('landing');
         return;
     }
     
+    
+    document.getElementById('admin-panel-title').innerText = state.currentUser.role === 'PRINCIPAL' ? 'Principal Dashboard' : 'Super Admin Panel';
+    document.getElementById('admin-panel-badge').innerText = state.currentUser.role === 'PRINCIPAL' ? 'Head of Institute' : 'Portal Owner';
+    
+    
+    const backupActions = document.getElementById('admin-sidebar-actions');
+    if (backupActions) {
+        backupActions.style.display = 'block'; // Make sure the container is visible for Export Reports
+    }
+    
+    if (state.currentUser.role === 'PRINCIPAL') {
+        document.querySelectorAll('button[onclick="triggerDbBackup()"]').forEach(btn => {
+            btn.style.display = 'none';
+        });
+    }
     renderAdminSidebar();
     switchAdminTab('analytics');
 }
@@ -960,21 +1158,28 @@ function renderAdminSidebar() {
     const nav = document.getElementById('admin-sidebar-nav');
     if (!nav) return;
 
-    const tabs = [
+    let tabs = [
         { id: 'analytics', label: 'Analytics Dashboard', icon: 'bar-chart-3' },
-        { id: 'approvals', label: 'Pending Newsletters', icon: 'check-square' },
         { id: 'departments', label: 'Manage Departments', icon: 'building' },
+        { id: 'all-faculty', label: 'College Faculty Directory', icon: 'graduation-cap' },
         { id: 'staff', label: 'Manage Staff Accounts', icon: 'users' },
         { id: 'logs', label: 'Activity Logs', icon: 'history' },
-        { id: 'contacts', label: 'Contact Queries', icon: 'mail' }
+        { id: 'contacts', label: 'Contact Queries', icon: 'mail' },
+        { id: 'settings', label: 'My Settings', icon: 'settings' }
     ];
+    
+    if (state.currentUser.role === 'PRINCIPAL') {
+        tabs = tabs.filter(t => t.id !== 'approvals' && t.id !== 'staff');
+    }
 
+    
     nav.innerHTML = tabs.map(tab => `
         <a href="#" onclick="switchAdminTab('${tab.id}'); return false;" id="admin-tab-btn-${tab.id}" class="admin-tab-btn flex items-center justify-between p-3 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors text-slate-700 dark:text-slate-300 text-xs font-semibold">
             <span class="flex items-center gap-2"><i data-lucide="${tab.icon}" class="w-4 h-4"></i> ${tab.label}</span>
             <i data-lucide="chevron-right" class="w-3.5 h-3.5 opacity-40"></i>
         </a>
     `).join('');
+
 
     if (window.lucide) window.lucide.createIcons();
 }
@@ -992,6 +1197,8 @@ function switchAdminTab(tabId) {
 async function renderAdminDashboardPanel() {
     const container = document.getElementById('admin-dashboard-content');
     if (!container) return;
+    
+    let adminBanner = '';
 
     // Load dynamic data from Backend API
     try {
@@ -1007,19 +1214,24 @@ async function renderAdminDashboardPanel() {
             container.innerHTML = `
                 <div class="space-y-8 animate-fade-in">
                     <!-- Widget Stats Cards -->
-                    <div class="grid grid-cols-2 md:grid-cols-4 gap-6">
+                                            <div class="grid grid-cols-2 md:grid-cols-4 gap-6">
                         <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 p-5 rounded-2xl shadow-sm text-center">
-                            <span class="text-2xl font-black text-blue-700 dark:text-orange-400">${stats.total_departments}</span>
-                            <p class="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-1">Total Departments</p>
+                            <span class="text-2xl font-black text-blue-700 dark:text-orange-400">${stats.total_students}</span>
+                            <p class="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-1">Total Students</p>
                         </div>
                         <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 p-5 rounded-2xl shadow-sm text-center">
                             <span class="text-2xl font-black text-blue-700 dark:text-orange-400">${stats.total_faculty}</span>
                             <p class="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-1">Total Faculty</p>
                         </div>
                         <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 p-5 rounded-2xl shadow-sm text-center">
-                            <span class="text-2xl font-black text-blue-700 dark:text-orange-400">${stats.total_published_newsletters}</span>
-                            <p class="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-1">Newsletters</p>
+                            <span class="text-2xl font-black text-blue-700 dark:text-orange-400">${stats.total_placements}</span>
+                            <p class="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-1">Total Placements</p>
                         </div>
+                        <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 p-5 rounded-2xl shadow-sm text-center">
+                            <span class="text-2xl font-black text-blue-700 dark:text-orange-400">${stats.total_expert_lectures + stats.total_industrial_visits + stats.total_cocurricular + stats.total_extracurricular}</span>
+                            <p class="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-1">Total Activities</p>
+                        </div>
+                        
                         <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 p-5 rounded-2xl shadow-sm text-center relative">
                             <span class="text-2xl font-black text-orange-500">${stats.total_pending_newsletters}</span>
                             ${stats.total_pending_newsletters > 0 ? `<span class="absolute top-2 right-2 flex h-2 w-2"><span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-400 opacity-75"></span><span class="relative inline-flex rounded-full h-2 w-2 bg-orange-500"></span></span>` : ''}
@@ -1028,11 +1240,8 @@ async function renderAdminDashboardPanel() {
                     </div>
 
                     <!-- Charts Area -->
-                    <div class="grid grid-cols-1 md:grid-cols-2 gap-8 pt-4">
-                        <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 p-6 rounded-2xl shadow-sm">
-                            <h4 class="text-xs font-bold text-slate-400 uppercase tracking-wider mb-4">Newsletters Published by Department</h4>
-                            <div class="relative h-64"><canvas id="chart-newsletters"></canvas></div>
-                        </div>
+                    <div class="grid grid-cols-1 md:grid-cols-1 gap-8 pt-4">
+
                         <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 p-6 rounded-2xl shadow-sm">
                             <h4 class="text-xs font-bold text-slate-400 uppercase tracking-wider mb-4">Events & Placements recorded</h4>
                             <div class="relative h-64"><canvas id="chart-activities"></canvas></div>
@@ -1068,7 +1277,7 @@ async function renderAdminDashboardPanel() {
                 `).join('');
             }
 
-            container.innerHTML = `
+            container.innerHTML = adminBanner + `
                 <div class="space-y-6 animate-fade-in">
                     <h3 class="text-md font-bold text-slate-900 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2">Pending Newsletters Approvals</h3>
                     <div class="grid grid-cols-1 gap-4">${listHtml}</div>
@@ -1084,13 +1293,14 @@ async function renderAdminDashboardPanel() {
                         <p class="text-[10px] text-slate-400 mt-1 uppercase font-semibold">Code: <strong>${d.code}</strong></p>
                     </div>
                     <div class="flex gap-2">
+                        <button onclick="navigateTo('dept-dashboard', {code: '${d.code}'})" class="px-3 py-1 text-xs border border-slate-250 dark:border-slate-800 rounded-lg text-slate-500 hover:text-blue-600 dark:hover:text-orange-400 transition-colors font-bold flex items-center gap-1"><i data-lucide="eye" class="w-3.5 h-3.5"></i> View Data</button>
                         <button onclick="openDepartmentModal(${d.id})" class="p-2 border border-slate-250 dark:border-slate-800 rounded-lg text-slate-500 hover:text-blue-600 dark:hover:text-orange-400 transition-colors"><i data-lucide="edit" class="w-4 h-4"></i></button>
-                        <button onclick="deleteDepartment(${d.id})" class="p-2 border border-slate-250 dark:border-slate-800 rounded-lg text-slate-500 hover:text-red-500 transition-colors"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                        ${state.currentUser.role !== 'PRINCIPAL' ? `<button onclick="deleteDepartment(${d.id})" class="p-2 border border-slate-250 dark:border-slate-800 rounded-lg text-slate-500 hover:text-red-500 transition-colors"><i data-lucide="trash-2" class="w-4 h-4"></i></button>` : ''}
                     </div>
                 </div>
             `).join('');
 
-            container.innerHTML = `
+            container.innerHTML = adminBanner + `
                 <div class="space-y-6 animate-fade-in">
                     <div class="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-2">
                         <h3 class="text-md font-bold text-slate-900 dark:text-white uppercase tracking-widest">Manage Departments</h3>
@@ -1101,6 +1311,34 @@ async function renderAdminDashboardPanel() {
             `;
         }
 
+        else if (state.activeAdminTab === 'all-faculty') {
+        try {
+            const facRes = await fetch('/api/faculties/?status=APPROVED');
+            const facList = facRes.ok ? await facRes.json() : [];
+            const facCards = facList.map(f => `
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 p-4 rounded-xl flex items-center gap-4">
+                    <img src="${f.photo || '/static/images/logo.png'}" class="w-12 h-12 rounded-full object-cover border border-slate-200 dark:border-slate-700">
+                    <div>
+                        <h4 class="text-sm font-bold text-slate-900 dark:text-white">${f.name}</h4>
+                        <p class="text-[10px] text-slate-500 font-semibold uppercase tracking-widest">${f.designation} | Dept ID: ${f.department}</p>
+                    </div>
+                </div>
+            `).join('');
+            
+            container.innerHTML = adminBanner + `
+                <div class="space-y-6 animate-fade-in">
+                    <div class="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-2">
+                        <h3 class="text-md font-bold text-slate-900 dark:text-white uppercase tracking-widest">College Faculty Directory</h3>
+                    </div>
+                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                        ${facCards || '<p class="text-xs text-slate-500">No faculty members found.</p>'}
+                    </div>
+                </div>
+            `;
+        } catch (err) {
+            console.error(err);
+        }
+    }
         else if (state.activeAdminTab === 'staff') {
             const staffRes = await fetch('/api/admin/staff/');
             const staff = staffRes.ok ? await staffRes.json() : [];
@@ -1118,7 +1356,7 @@ async function renderAdminDashboardPanel() {
                 </div>
             `).join('');
 
-            container.innerHTML = `
+            container.innerHTML = adminBanner + `
                 <div class="space-y-6 animate-fade-in">
                     <div class="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-2">
                         <h3 class="text-md font-bold text-slate-900 dark:text-white uppercase tracking-widest">Staff Accounts</h3>
@@ -1141,7 +1379,7 @@ async function renderAdminDashboardPanel() {
                 `;
             }).join('');
 
-            container.innerHTML = `
+            container.innerHTML = adminBanner + `
                 <div class="space-y-6 animate-fade-in">
                     <h3 class="text-md font-bold text-slate-900 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2">Global Activity Logs</h3>
                     <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
@@ -1162,6 +1400,30 @@ async function renderAdminDashboardPanel() {
             `;
         }
 
+
+        else if (state.activeAdminTab === 'settings') {
+            container.innerHTML = `
+                <div class="max-w-2xl mx-auto space-y-6 animate-fade-in">
+                    <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+                        <h3 class="text-md font-bold text-slate-900 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Change My Password</h3>
+                        <form onsubmit="changeMyPassword(event)" class="space-y-4">
+                            <div>
+                                <label class="block text-xs font-bold text-slate-500 mb-1">Current Password</label>
+                                <input type="password" id="settings-old-pass" required class="w-full text-sm border p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/50 dark:border-slate-700">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-500 mb-1">New Password</label>
+                                <input type="password" id="settings-new-pass" required class="w-full text-sm border p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/50 dark:border-slate-700">
+                            </div>
+                            <div class="pt-2">
+                                <button type="submit" class="w-full py-3 bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white rounded-xl text-sm font-bold transition-colors">Change Password</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            `;
+        }
+
         else if (state.activeAdminTab === 'contacts') {
             const messagesHtml = stats.contact_messages.map(msg => {
                 const dateStr = new Date(msg.submitted_at).toLocaleDateString();
@@ -1169,8 +1431,11 @@ async function renderAdminDashboardPanel() {
                     <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-xl p-5 shadow-sm space-y-3">
                         <div class="flex items-center justify-between border-b border-slate-50 dark:border-slate-900 pb-2">
                             <div>
-                                <h4 class="text-xs font-bold text-slate-900 dark:text-white">${msg.subject}</h4>
-                                <p class="text-[10px] text-slate-400 font-semibold">From: <strong>${msg.name}</strong> (${msg.email})</p>
+                                <div class="flex items-center gap-2">
+                                    <h4 class="text-xs font-bold text-slate-900 dark:text-white">${msg.subject}</h4>
+                                    ${msg.department_name ? `<span class="px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 text-[9px] font-bold uppercase tracking-widest">${msg.department_name}</span>` : `<span class="px-2 py-0.5 rounded-full bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400 text-[9px] font-bold uppercase tracking-widest">Global</span>`}
+                                </div>
+                                <p class="text-[10px] text-slate-400 font-semibold mt-1">From: <strong>${msg.name}</strong> (${msg.email})</p>
                             </div>
                             <span class="text-[10px] text-slate-400 font-bold">${dateStr}</span>
                         </div>
@@ -1179,7 +1444,7 @@ async function renderAdminDashboardPanel() {
                 `;
             }).join('');
 
-            container.innerHTML = `
+            container.innerHTML = adminBanner + `
                 <div class="space-y-6 animate-fade-in">
                     <h3 class="text-md font-bold text-slate-900 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2">Contact Queries</h3>
                     <div class="grid grid-cols-1 gap-4">${messagesHtml || '<p class="text-center text-slate-400 py-6">No contact messages received.</p>'}</div>
@@ -1189,7 +1454,7 @@ async function renderAdminDashboardPanel() {
 
         if (window.lucide) window.lucide.createIcons();
     } catch (err) {
-        showToast('Failed to load admin panel data.', 'error');
+        console.error(err); showToast('Admin Panel Error: ' + err.message, 'error');
     }
 }
 
@@ -1201,31 +1466,8 @@ function drawAdminCharts(deptStats) {
     const eventsData = deptStats.map(d => d.events_count);
 
     // Destroy existing charts if they exist to prevent memory leaks
-    if (state.charts.newsletters) state.charts.newsletters.destroy();
+    
     if (state.charts.activities) state.charts.activities.destroy();
-
-    const ctxNl = document.getElementById('chart-newsletters').getContext('2d');
-    state.charts.newsletters = new Chart(ctxNl, {
-        type: 'bar',
-        data: {
-            labels: labels,
-            datasets: [{
-                label: 'Newsletters Published',
-                data: newslettersData,
-                backgroundColor: 'rgba(59, 130, 246, 0.7)',
-                borderColor: '#2563eb',
-                borderWidth: 1.5,
-                borderRadius: 6
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            scales: {
-                y: { beginAtZero: true, ticks: { precision: 0 } }
-            }
-        }
-    });
 
     const ctxAct = document.getElementById('chart-activities').getContext('2d');
     state.charts.activities = new Chart(ctxAct, {
@@ -1266,7 +1508,7 @@ async function reviewNewsletter(nlId, action) {
     try {
         const response = await fetch(`/api/admin/newsletters/${nlId}/review/`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
             body: JSON.stringify({ action: action })
         });
         
@@ -1288,48 +1530,88 @@ function triggerDbBackup() {
     showToast('Database backup bundle downloading...', 'success');
 }
 
-function exportReports() {
-    const csvContent = "data:text/csv;charset=utf-8,Department,Faculty,Newsletters,Events,Placements\n" + 
-        state.departments.map(d => `"${d.name}","${d.code}","${state.newsletters.filter(n => n.department_code === d.code).length}"`).join("\n");
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", "dkte_ycp_college_analytics.csv");
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    showToast('CSV Analytics report exported successfully.', 'success');
+async function exportReports() {
+    try {
+        const response = await fetch('/api/admin/stats/');
+        if (!response.ok) throw new Error('Failed to fetch stats');
+        const stats = await response.json();
+        
+        let csvContent = "data:text/csv;charset=utf-8,Department Code,Department Name,Faculty Count,Events & Activities,Placements\n";
+        
+        stats.department_wise_stats.forEach(d => {
+            csvContent += `"${d.code}","${d.name}",${d.faculty_count},${d.events_count},${d.placements_count}\n`;
+        });
+        
+        const encodedUri = encodeURI(csvContent);
+        const link = document.createElement("a");
+        link.setAttribute("href", encodedUri);
+        link.setAttribute("download", "dkte_ycp_college_analytics.csv");
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        showToast('CSV Analytics report exported successfully.', 'success');
+    } catch (err) {
+        showToast('Could not generate report.', 'error');
+    }
 }
 
 // ==========================================
 // STAFF DASHBOARD PANEL
 // ==========================================
 function loadStaffDashboard() {
-    if (!state.currentUser || state.currentUser.role !== 'STAFF') {
-        showToast('Access Denied. Staff login required.', 'error');
+    const roleTitle = state.currentUser ? state.currentUser.role.replace('_', ' ') : 'Staff';
+    const deptCode = state.currentUser ? state.currentUser.department_code : '';
+
+    if (!state.currentUser || ((state.currentUser.role === 'MAIN_ADMIN' || state.currentUser.role === 'PRINCIPAL') || state.currentUser.role === 'STUDENT' || state.currentUser.role === 'OFFICE_DEAN')) {
+        showToast('Access Denied. Departmental role required.', 'error');
         navigateTo('landing');
         return;
     }
     
-    document.getElementById('staff-dept-badge').innerText = `${state.currentUser.department_code} Staff`;
+    document.getElementById('staff-dept-badge').innerText = `${state.currentUser.role.replace('_', ' ')} - ${state.currentUser.department_code}`;
     renderStaffSidebar();
-    switchStaffTab('details');
+    
+    if (state.currentUser.role === 'EDITOR' || (state.currentUser.role === 'MAIN_ADMIN' && state.adminEditingDepartment)) {
+        switchStaffTab('expert_lecture');
+    } else if (state.currentUser.role === 'HOD') {
+        switchStaffTab('hod_pending');
+    } else {
+        switchStaffTab('faculty_view');
+    }
 }
 
 function renderStaffSidebar() {
     const nav = document.getElementById('staff-sidebar-nav');
     if (!nav) return;
 
-    const tabs = [
-        { id: 'details', label: 'Department Details', icon: 'info' },
-        { id: 'faculty', label: 'Faculty Members', icon: 'users' },
-        { id: 'labs', label: 'Laboratories', icon: 'terminal' },
-        { id: 'placements', label: 'Placements', icon: 'award' },
-        { id: 'events', label: 'Events & Workshops', icon: 'calendar' },
-        { id: 'notices', label: 'Notice Board', icon: 'bell' },
-        { id: 'newsletters', label: 'Department Newsletters', icon: 'newspaper' },
-        { id: 'downloads', label: 'Resource Files', icon: 'file-text' }
-    ];
+    let tabs = [];
+    
+    if (state.currentUser.role === 'EDITOR' || (state.currentUser.role === 'MAIN_ADMIN' && state.adminEditingDepartment)) {
+        tabs = [
+            { id: 'expert_lecture', label: 'Expert Lecture', icon: 'mic' },
+            { id: 'extracurricular', label: 'Extracurricular Activities', icon: 'award' },
+            { id: 'cocurricular', label: 'Co-curricular Activities', icon: 'star' },
+            { id: 'industrial_visit', label: 'Industrial Visit', icon: 'briefcase' },
+            { id: 'roll_call', label: 'Roll Call / Student Info', icon: 'users' },
+            { id: 'editor_status', label: 'My Submissions Status', icon: 'clock' },
+            { id: 'details', label: 'Department Details', icon: 'info' },
+            { id: 'faculty', label: 'Faculty Members', icon: 'users' },
+            { id: 'placements', label: 'Placements', icon: 'award' }
+        ];
+    } else if (state.currentUser.role === 'HOD') {
+        tabs = [
+            { id: 'hod_pending', label: 'Pending Approvals', icon: 'check-square' },
+            { id: 'hod_approved', label: 'Approved Data', icon: 'database' },
+            { id: 'details', label: 'Department Details', icon: 'info' },
+            { id: 'faculty', label: 'Faculty Members', icon: 'users' }
+        ];
+    } else {
+        tabs = [
+            { id: 'faculty_view', label: 'Department View', icon: 'eye' },
+            { id: 'details', label: 'Department Details', icon: 'info' },
+            { id: 'faculty', label: 'Faculty Members', icon: 'users' }
+        ];
+    }
 
     nav.innerHTML = tabs.map(tab => `
         <a href="#" onclick="switchStaffTab('${tab.id}'); return false;" id="staff-tab-btn-${tab.id}" class="staff-tab-btn flex items-center justify-between p-3 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors text-slate-700 dark:text-slate-300 text-xs font-semibold">
@@ -1354,21 +1636,266 @@ function switchStaffTab(tabId) {
 async function renderStaffDashboardPanel() {
     const container = document.getElementById('staff-dashboard-content');
     if (!container) return;
+    
+    let adminBanner = '';
+    if (state.currentUser.role === 'MAIN_ADMIN' && state.adminEditingDepartment) {
+        const dept = state.departments.find(d => d.id === state.adminEditingDepartment);
+        adminBanner = `
+        <div class="bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-xl p-3 mb-6 flex justify-between items-center animate-fade-in">
+            <div class="flex items-center gap-2 text-blue-800 dark:text-blue-300">
+                <i data-lucide="shield-alert" class="w-5 h-5"></i>
+                <span class="text-sm font-bold">Admin Editor Mode: <span class="font-black">${dept ? dept.name : 'Unknown Department'}</span></span>
+            </div>
+            <button onclick="exitAdminEditorMode()" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition-colors">Exit Editor Mode</button>
+        </div>`;
+    }
+
 
     const deptCode = state.currentUser.department_code;
-    const deptId = state.currentUser.department_id;
+    const deptId = getActiveDepartmentId();
 
-    // Load fresh data
-    const response = await fetch(`/api/departments/${deptCode}/`);
-    if (!response.ok) {
-        container.innerHTML = `<div class="p-4 text-center text-red-500 font-semibold">Failed to fetch department control parameters.</div>`;
-        return;
+    // Load fresh data for old tabs
+    let data = null;
+    let dept = null;
+    if (['details', 'faculty', 'labs', 'placements', 'events', 'notices', 'newsletters', 'downloads', 'contacts'].includes(state.activeStaffTab)) {
+        const response = await fetch(`/api/departments/${deptCode}/`);
+        if (!response.ok) {
+            container.innerHTML = `<div class="p-4 text-center text-red-500 font-semibold">Failed to fetch department control parameters.</div>`;
+            return;
+        }
+        data = await response.json();
+        dept = data.department;
     }
-    const data = await response.json();
-    const dept = data.department;
 
-    if (state.activeStaffTab === 'details') {
+
+    if (state.activeStaffTab === 'expert_lecture') {
         container.innerHTML = `
+            <div class="space-y-6">
+                <!-- Single Form Entry -->
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm animate-fade-in">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Add Single Expert Lecture</h3>
+                    <p class="text-xs text-slate-500 mb-6">Submit a new expert lecture record. It will be sent to the HOD for approval.</p>
+                    <form id="expert-lecture-form" onsubmit="submitExpertLecture(event)" class="space-y-4">
+                          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                              <div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Name, Designation, Organisation of Expert Along with Contact Details & Email ID</label><textarea name="name_of_expert" rows="2" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></textarea></div>
+                              <div><label class="block text-xs font-bold mb-1">Date of Expert Lecture</label><input type="date" name="date_of_lecture" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                              <div><label class="block text-xs font-bold mb-1">Topic</label><input type="text" name="topic" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                              <div><label class="block text-xs font-bold mb-1">Year / Semester</label><input type="text" name="year_semester" required placeholder="e.g. SY / Sem 3" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                              <div><label class="block text-xs font-bold mb-1">No. of Students Attended</label><input type="number" name="number_of_students_attended" required min="1" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                              <div><label class="block text-xs font-bold mb-1">Name of Coordinator</label><input type="text" name="name_of_coordinator" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                              <div><label class="block text-xs font-bold mb-1">Relevance to PO's & PSO (only nos.)</label><input type="text" name="relevance_po_pso" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700" placeholder="e.g. PO1, PO2"></div>
+                          </div>
+                          <button type="submit" id="el-submit-btn" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg text-sm font-bold transition-colors mt-2">Submit to HOD</button>
+                      </form>
+                </div>
+
+                <!-- Bulk CSV Upload -->
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm animate-fade-in">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Bulk Upload via CSV</h3>
+                      <p class="text-xs text-slate-500 mb-4">Upload multiple records at once using the official college format.</p>
+                      <div class="flex flex-col sm:flex-row items-center gap-4">
+                          <button onclick="downloadExpertLectureTemplate()" class="whitespace-nowrap text-orange-600 hover:text-orange-700 bg-orange-50 hover:bg-orange-100 px-4 py-2.5 rounded-lg text-xs font-bold transition-colors border border-orange-200">
+                              <i data-lucide="download" class="w-4 h-4 inline-block mr-1"></i> Download Format
+                          </button>
+                          <input type="file" id="el-csv" accept=".csv" class="block w-full text-sm text-slate-500 file:mr-4 file:py-2.5 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 dark:file:bg-slate-800 dark:file:text-slate-300">
+                          <button onclick="uploadExpertLectureCSV()" id="el-csv-btn" class="whitespace-nowrap bg-orange-500 hover:bg-orange-600 text-white px-6 py-2.5 rounded-lg text-sm font-bold transition-colors shadow-sm">Upload CSV</button>
+                      </div>
+                </div>
+            </div>
+        `;
+    } else if (state.activeStaffTab === 'industrial_visit') {
+        container.innerHTML = `
+            <div class="space-y-8 animate-fade-in">
+                <!-- CSV Upload -->
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Bulk Upload via CSV</h3>
+                    <p class="text-xs text-slate-500 mb-4">Upload multiple records at once using the official college format.</p>
+                    <div class="flex flex-col sm:flex-row items-center gap-4">
+                        <button onclick="downloadIndustrialVisitTemplate()" class="whitespace-nowrap text-orange-600 hover:text-orange-700 bg-orange-50 hover:bg-orange-100 px-4 py-2.5 rounded-lg text-xs font-bold transition-colors border border-orange-200"><i data-lucide="download" class="w-4 h-4 inline-block mr-1"></i> Download Format</button>
+                        <input type="file" id="iv-csv" accept=".csv" class="block w-full text-sm text-slate-500 file:mr-4 file:py-2.5 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 dark:file:bg-slate-800 dark:file:text-slate-300">
+                        <button onclick="uploadIndustrialVisitCSV()" id="iv-csv-btn" class="whitespace-nowrap bg-orange-500 hover:bg-orange-600 text-white px-6 py-2.5 rounded-lg text-sm font-bold transition-colors shadow-sm">Upload CSV</button>
+                    </div>
+                </div>
+                
+                <!-- Single Entry -->
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Single Entry Form</h3>
+                    <form onsubmit="submitIndustrialVisit(event)" class="space-y-4">
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Name of industry</label><input type="text" name="name_of_industry" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Date of visit</label><input type="date" name="date_of_visit" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Year / Semester</label><input type="text" name="year_semester" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Name of Coordinator/s</label><input type="text" name="name_of_coordinator" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">No. of Beneficiary</label><input type="number" name="no_of_beneficiary" required min="1" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Relevant to Course</label><input type="text" name="relevant_to_course" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Mapping with PO /PSO /Level</label><input type="text" name="mapping_po_pso" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                        </div>
+                        <button type="submit" id="iv-submit-btn" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg text-sm font-bold mt-4 transition-colors">Submit to HOD</button>
+                    </form>
+                </div>
+            </div>
+        `;
+        if (window.lucide) window.lucide.createIcons();
+        
+    } else if (state.activeStaffTab === 'cocurricular') {
+        container.innerHTML = `
+            <div class="space-y-8 animate-fade-in">
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Bulk Upload via CSV</h3>
+                    <p class="text-xs text-slate-500 mb-4">Upload multiple records at once using the official college format.</p>
+                    <div class="flex flex-col sm:flex-row items-center gap-4">
+                        <button onclick="downloadCoCurricularTemplate()" class="whitespace-nowrap text-orange-600 hover:text-orange-700 bg-orange-50 hover:bg-orange-100 px-4 py-2.5 rounded-lg text-xs font-bold transition-colors border border-orange-200"><i data-lucide="download" class="w-4 h-4 inline-block mr-1"></i> Download Format</button>
+                        <input type="file" id="co-csv" accept=".csv" class="block w-full text-sm text-slate-500 file:mr-4 file:py-2.5 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 dark:file:bg-slate-800 dark:file:text-slate-300">
+                        <button onclick="uploadCoCurricularCSV()" id="co-csv-btn" class="whitespace-nowrap bg-orange-500 hover:bg-orange-600 text-white px-6 py-2.5 rounded-lg text-sm font-bold transition-colors shadow-sm">Upload CSV</button>
+                    </div>
+                </div>
+                
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Single Entry Form</h3>
+                    <form onsubmit="submitCoCurricular(event)" class="space-y-4">
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div><label class="block text-xs font-bold mb-1">Date</label><input type="date" name="date" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Type of Activity & Details</label><textarea name="type_of_activity" rows="2" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></textarea></div>
+                            <div><label class="block text-xs font-bold mb-1">Organizing Body/ Level</label><input type="text" name="organizing_body" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Award/Prize</label><input type="text" name="award_prize" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Name/s and EnrollNo of Participant/s</label><textarea name="name_and_enrollno" rows="2" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></textarea></div>
+                            <div><label class="block text-xs font-bold mb-1">Relevance to PO's / PSO's</label><input type="text" name="relevance_po_pso" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                        </div>
+                        <button type="submit" id="co-submit-btn" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg text-sm font-bold mt-4 transition-colors">Submit to HOD</button>
+                    </form>
+                </div>
+            </div>
+        `;
+        if (window.lucide) window.lucide.createIcons();
+        
+    } else if (state.activeStaffTab === 'extracurricular') {
+        container.innerHTML = `
+            <div class="space-y-8 animate-fade-in">
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Bulk Upload via CSV</h3>
+                    <p class="text-xs text-slate-500 mb-4">Upload multiple records at once using the official college format.</p>
+                    <div class="flex flex-col sm:flex-row items-center gap-4">
+                        <button onclick="downloadExtracurricularTemplate()" class="whitespace-nowrap text-orange-600 hover:text-orange-700 bg-orange-50 hover:bg-orange-100 px-4 py-2.5 rounded-lg text-xs font-bold transition-colors border border-orange-200"><i data-lucide="download" class="w-4 h-4 inline-block mr-1"></i> Download Format</button>
+                        <input type="file" id="ex-csv" accept=".csv" class="block w-full text-sm text-slate-500 file:mr-4 file:py-2.5 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 dark:file:bg-slate-800 dark:file:text-slate-300">
+                        <button onclick="uploadExtracurricularCSV()" id="ex-csv-btn" class="whitespace-nowrap bg-orange-500 hover:bg-orange-600 text-white px-6 py-2.5 rounded-lg text-sm font-bold transition-colors shadow-sm">Upload CSV</button>
+                    </div>
+                </div>
+                
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Single Entry Form</h3>
+                    <form onsubmit="submitExtracurricular(event)" class="space-y-4">
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div><label class="block text-xs font-bold mb-1">Date</label><input type="date" name="date" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Type of Activity & Details</label><textarea name="type_of_activity" rows="2" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></textarea></div>
+                            <div><label class="block text-xs font-bold mb-1">Organizing Body/ Level</label><input type="text" name="organizing_body" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Award/Prize</label><input type="text" name="award_prize" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Name/s and EnrollNo of Participant/s</label><textarea name="name_and_enrollno" rows="2" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></textarea></div>
+                            <div><label class="block text-xs font-bold mb-1">Relevance to PO's / PSO's</label><input type="text" name="relevance_po_pso" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                        </div>
+                        <button type="submit" id="ex-submit-btn" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg text-sm font-bold mt-4 transition-colors">Submit to HOD</button>
+                    </form>
+                </div>
+            </div>
+        `;
+        if (window.lucide) window.lucide.createIcons();
+        
+    } else if (state.activeStaffTab === 'roll_call') {
+        container.innerHTML = `
+        <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm animate-fade-in">
+            <div class="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">
+                <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest">Add Student / Roll Call</h3>
+                <div class="flex gap-2 items-center">
+                    <select id="rollcall-class-select" onchange="loadEditorStudents()" class="px-3 py-1.5 border rounded-lg dark:bg-slate-900 dark:border-slate-700 text-sm font-bold">
+                        <option value="FY">FY (First Year)</option>
+                        <option value="SY">SY (Second Year)</option>
+                        <option value="TY">TY (Third Year)</option>
+                    </select>
+                </div>
+            </div>
+            
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                <!-- Single Entry Form -->
+                <div>
+                    <h4 class="font-bold text-slate-800 dark:text-white mb-4">Single Entry</h4>
+                    <form onsubmit="submitStudent(event)" class="space-y-4">
+                        <div class="grid grid-cols-2 gap-4">
+                            <div><label class="block text-xs font-bold mb-1">Roll No</label><input type="number" name="roll_no" required min="1" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Enrollment No</label><input type="text" name="enroll_no" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                        </div>
+                        <div><label class="block text-xs font-bold mb-1">Full Name</label><input type="text" name="name" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                        <div><label class="block text-xs font-bold mb-1">Address</label><textarea name="address" rows="2" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></textarea></div>
+                        <div class="grid grid-cols-2 gap-4">
+                            <div><label class="block text-xs font-bold mb-1">Contact No</label><input type="text" name="contact_no" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Parents Contact</label><input type="text" name="parents_no" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                        </div>
+                        <button type="submit" id="student-submit-btn" class="w-full bg-slate-950 hover:bg-slate-800 text-white dark:bg-dkte-primary dark:hover:bg-blue-600 font-bold py-2.5 rounded-lg text-sm transition-colors mt-2">Add Student</button>
+                    </form>
+                </div>
+                
+                <!-- Bulk Upload & List -->
+                <div>
+                    <div class="bg-slate-50 dark:bg-slate-900/50 p-4 rounded-xl border border-slate-200 dark:border-slate-700 mb-6">
+                        <h4 class="font-bold text-slate-800 dark:text-white mb-2 text-sm">Bulk Upload (CSV)</h4>
+                        <div class="flex gap-2 items-center mb-3">
+                            <input type="file" id="student-csv" accept=".csv" class="flex-1 text-sm border p-1.5 rounded bg-white dark:bg-slate-800 dark:border-slate-700">
+                            <button onclick="uploadStudentCSV()" id="student-csv-btn" class="bg-green-600 hover:bg-green-700 text-white px-4 py-1.5 rounded-lg text-sm font-bold transition-colors">Upload</button>
+                        </div>
+                        <button onclick="downloadStudentTemplate()" class="text-xs text-blue-600 dark:text-blue-400 font-bold hover:underline">Download CSV Format</button>
+                    </div>
+                    
+                    <h4 class="font-bold text-slate-800 dark:text-white mb-3 text-sm">Current Class List</h4>
+                    <div class="overflow-y-auto max-h-64 border border-slate-200 dark:border-slate-700 rounded-lg">
+                        <table class="w-full text-left text-sm text-slate-600 dark:text-slate-400">
+                            <thead class="bg-slate-50 dark:bg-slate-800/50 text-xs uppercase font-bold sticky top-0">
+                                <tr>
+                                    <th class="px-4 py-2 w-16">Roll</th>
+                                    <th class="px-4 py-2">Name</th>
+                                    <th class="px-4 py-2">Enroll No</th>
+                                    <th class="px-4 py-2 w-16 text-center">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody id="editor-student-list" class="divide-y divide-slate-100 dark:divide-slate-800">
+                                <tr><td colspan="4" class="px-4 py-4 text-center text-xs text-slate-500">Loading...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+`;
+    loadEditorStudents();
+        } else if (state.activeStaffTab === 'editor_status') {
+          container.innerHTML = `
+              <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm animate-fade-in">
+                  <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Submissions Status</h3>
+                  <div id="editor-status-list" class="space-y-4">
+                      <p class="text-slate-500 text-center">Loading status...</p>
+                  </div>
+              </div>
+          `;
+          loadEditorStatusItems();
+      } else if (state.activeStaffTab === 'hod_pending') {
+        container.innerHTML = adminBanner + `
+            <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm animate-fade-in">
+                <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Pending Approvals from Editor</h3>
+                <div id="hod-pending-list" class="space-y-4">
+                    <p class="text-slate-500 text-center">Loading pending items...</p>
+                </div>
+            </div>
+        `;
+        loadHodPendingItems();
+    } else if (state.activeStaffTab === 'hod_approved') {
+          container.innerHTML = `
+              <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm animate-fade-in">
+                  <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Published Data</h3>
+                  <div id="hod-approved-list" class="space-y-4">
+                      <p class="text-slate-500 text-center">Loading approved items...</p>
+                  </div>
+              </div>
+          `;
+          loadHodApprovedItems();
+      } else if (state.activeStaffTab === 'details') {
+        container.innerHTML = adminBanner + `
             <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm animate-fade-in space-y-6">
                 <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2">Department Constants</h3>
                 
@@ -1406,7 +1933,7 @@ async function renderStaffDashboardPanel() {
         const rows = data.faculties.map(f => `
             <tr class="border-b border-slate-100 dark:border-slate-850 hover:bg-slate-50/50 dark:hover:bg-slate-900/40">
                 <td class="px-4 py-3 text-xs font-bold text-slate-900 dark:text-white">${f.name}</td>
-                <td class="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">${f.designation} ${f.is_hod ? '<span class="ml-1 px-1.5 py-0.5 text-[8px] bg-orange-500 text-white font-extrabold rounded">HOD</span>' : ''}</td>
+                <td class="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">${f.designation} ${f.is_hod ? '<span class="ml-1 px-1.5 py-0.5 text-[8px] bg-orange-500 text-white font-extrabold rounded">HOD</span>' : ''} ${f.status !== 'APPROVED' ? `<span class="ml-1 px-1.5 py-0.5 text-[8px] bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-500 font-bold uppercase tracking-widest rounded-full">${f.status}</span>` : ''}</td>
                 <td class="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">${f.qualification}</td>
                 <td class="px-4 py-3 flex gap-2 justify-end">
                     <button onclick="openItemModal('faculty', ${f.id})" class="p-1.5 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-500 hover:text-blue-600 dark:hover:text-orange-400"><i data-lucide="edit" class="w-4 h-4"></i></button>
@@ -1676,19 +2203,20 @@ async function updateDeptDetails(event) {
     event.preventDefault();
     const form = event.target;
     const formData = new FormData(form);
-    const deptId = state.currentUser.department_id;
+    formData.append('department', getActiveDepartmentId());
 
     try {
-        const response = await fetch(`/api/departments/${deptId}/update/`, {
-            method: 'PUT',
+        const response = await fetch(`/api/department-updates/`, {
+            method: 'POST',
+            headers: { 'X-CSRFToken': getCookie('csrftoken'), 'X-Department-Id': getActiveDepartmentId() },
             body: formData
         });
 
         if (response.ok) {
-            showToast('Department parameters updated successfully!', 'success');
+            showToast('Department update sent for HOD Approval!', 'success');
             renderStaffDashboardPanel();
         } else {
-            showToast('Could not update department parameters.', 'error');
+            showToast('Could not submit department update.', 'error');
         }
     } catch (err) {
         showToast('Server update error.', 'error');
@@ -1699,8 +2227,12 @@ async function updateDeptDetails(event) {
 async function deleteItem(modelType, itemId) {
     if (!confirm('Are you sure you want to delete this record?')) return;
     try {
-        const response = await fetch(`/api/items/${modelType}/${itemId}/`, {
-            method: 'DELETE'
+        let url = `/api/items/${modelType}/${itemId}/`;
+        if (modelType === 'faculty') url = `/api/faculties/${itemId}/`;
+        if (modelType === 'placements') url = `/api/placements/${itemId}/`;
+        const response = await fetch(url, {
+            method: 'DELETE',
+            headers: { 'X-CSRFToken': getCookie('csrftoken'), 'X-Department-Id': getActiveDepartmentId() }
         });
 
         if (response.ok) {
@@ -1786,16 +2318,13 @@ async function submitDepartmentForm(event, deptId = null) {
     event.preventDefault();
     const form = event.target;
     const formData = new FormData(form);
-    const payload = Object.fromEntries(formData.entries());
-
     const url = deptId ? `/api/admin/departments/${deptId}/` : `/api/admin/departments/`;
     const method = deptId ? 'PUT' : 'POST';
-
     try {
         const response = await fetch(url, {
             method: method,
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
+            headers: { 'X-CSRFToken': getCookie('csrftoken') },
+            body: formData
         });
 
         if (response.ok) {
@@ -1816,7 +2345,8 @@ async function deleteDepartment(deptId) {
     if (!confirm('Are you sure you want to delete this department? All staff, faculty and notices will be deleted.')) return;
     try {
         const response = await fetch(`/api/admin/departments/${deptId}/`, {
-            method: 'DELETE'
+            method: 'DELETE',
+            headers: { 'X-CSRFToken': getCookie('csrftoken') }
         });
         if (response.ok) {
             showToast('Department deleted successfully.', 'success');
@@ -1839,7 +2369,7 @@ async function openStaffModal(staffId = null) {
         staff = staffList.find(st => st.id === staffId) || staff;
     }
 
-    const deptOptions = state.departments.map(d => `
+    const deptOptions = `<option value="" ${!staff.department_id ? 'selected' : ''}>General (No Department)</option>` + state.departments.map(d => `
         <option value="${d.id}" ${staff.department_id === d.id ? 'selected' : ''}>${d.name} (${d.code})</option>
     `).join('');
 
@@ -1930,7 +2460,7 @@ async function deleteStaff(staffId) {
 
 // Generic Staff Item Add / Edit Modal
 async function openItemModal(modelType, itemId = null) {
-    const deptId = state.currentUser.department_id;
+    const deptId = getActiveDepartmentId();
     let item = {};
     
     if (itemId) {
@@ -2056,7 +2586,7 @@ async function openItemModal(modelType, itemId = null) {
                 <textarea name="description" rows="3" required class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs outline-none">${item.description || ''}</textarea>
             </div>
             <div>
-                <label class="block text-xs font-semibold text-slate-500 mb-1">Date</label>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Date of Expert Lecture</label>
                 <input type="date" name="date" required value="${item.date || ''}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
             </div>
             <div>
@@ -2144,7 +2674,7 @@ async function submitItemForm(event, modelType, itemId = null) {
     event.preventDefault();
     const form = event.target;
     const formData = new FormData(form);
-    const deptId = state.currentUser.department_id;
+    const deptId = getActiveDepartmentId();
     
     // Convert checkbox value to boolean for django serializer
     if (modelType === 'faculty') {
@@ -2154,15 +2684,24 @@ async function submitItemForm(event, modelType, itemId = null) {
         }
     }
 
-    const url = itemId 
+    let url = itemId 
         ? `/api/items/${modelType}/${itemId}/` 
         : `/api/departments/${deptId}/add/${modelType}/`;
+        
+    if (modelType === 'faculty') {
+        url = itemId ? `/api/faculties/${itemId}/` : `/api/faculties/`;
+        formData.append('department', deptId);
+    } else if (modelType === 'placements') {
+        url = itemId ? `/api/placements/${itemId}/` : `/api/placements/`;
+        formData.append('department', deptId);
+    }
     
     const method = itemId ? 'PUT' : 'POST';
 
     try {
         const response = await fetch(url, {
             method: method,
+            headers: { 'X-CSRFToken': getCookie('csrftoken'), 'X-Department-Id': getActiveDepartmentId() },
             body: formData
         });
 
@@ -2177,5 +2716,815 @@ async function submitItemForm(event, modelType, itemId = null) {
         }
     } catch (err) {
         showToast('Server update communication issue.', 'error');
+    }
+}
+
+// Update basic department details
+async function updateDeptDetails(event) {
+    event.preventDefault();
+    const form = event.target;
+    const formData = new FormData(form);
+    formData.append('department', getActiveDepartmentId());
+
+    try {
+        const response = await fetch(`/api/department-updates/`, {
+            method: 'POST',
+            headers: { 'X-CSRFToken': getCookie('csrftoken'), 'X-Department-Id': getActiveDepartmentId() },
+            body: formData
+        });
+
+        if (response.ok) {
+            showToast('Department update sent for HOD Approval!', 'success');
+            renderStaffDashboardPanel();
+        } else {
+            showToast('Could not submit department update.', 'error');
+        }
+    } catch (err) {
+        showToast('Server update error.', 'error');
+    }
+}
+
+// Delete item generic
+async function deleteItem(modelType, itemId) {
+    if (!confirm('Are you sure you want to delete this record?')) return;
+    try {
+        let url = `/api/items/${modelType}/${itemId}/`;
+        if (modelType === 'faculty') url = `/api/faculties/${itemId}/`;
+        if (modelType === 'placements') url = `/api/placements/${itemId}/`;
+        const response = await fetch(url, {
+            method: 'DELETE',
+            headers: { 'X-CSRFToken': getCookie('csrftoken'), 'X-Department-Id': getActiveDepartmentId() }
+        });
+
+        if (response.ok) {
+            showToast('Record deleted successfully.', 'success');
+            renderStaffDashboardPanel();
+        } else {
+            showToast('Could not delete record.', 'error');
+        }
+    } catch (err) {
+        showToast('Server error.', 'error');
+    }
+}
+
+// ==========================================
+// SHARED CRUD MODALS & DIALOGS
+// ==========================================
+function openModal(htmlContent) {
+    elements.modalBox.innerHTML = htmlContent;
+    elements.modalWrapper.classList.remove('hidden');
+    setTimeout(() => {
+        elements.modalBox.classList.remove('scale-95', 'opacity-0');
+        elements.modalBox.classList.add('scale-100', 'opacity-100');
+    }, 50);
+    if (window.lucide) window.lucide.createIcons();
+}
+
+function closeModal() {
+    elements.modalBox.classList.remove('scale-100', 'opacity-100');
+    elements.modalBox.classList.add('scale-95', 'opacity-0');
+    setTimeout(() => {
+        elements.modalWrapper.classList.add('hidden');
+    }, 200);
+}
+
+// Open Modal for adding/editing a department (Super Admin)
+async function openDepartmentModal(deptId = null) {
+    let dept = { name: '', code: '', vision: '', mission: '', overview: '' };
+    if (deptId) {
+        const response = await fetch('/api/departments/');
+        if (response.ok) {
+            const list = await response.json();
+            dept = list.find(d => d.id === deptId) || dept;
+        }
+    }
+
+    const html = `
+        <div class="p-6 space-y-6">
+            <div class="flex justify-between items-center">
+                <h4 class="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">${deptId ? 'Edit Department' : 'Create Department'}</h4>
+                <button onclick="closeModal()" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"><i data-lucide="x" class="w-4 h-4"></i></button>
+            </div>
+            
+            <form onsubmit="submitDepartmentForm(event, ${deptId})" class="space-y-4">
+                <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Department Name</label>
+                    <input type="text" name="name" required value="${dept.name}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs outline-none focus:border-blue-500 transition-colors dark:bg-slate-900/60 dark:border-slate-800">
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Code (Short representation)</label>
+                    <input type="text" name="code" required value="${dept.code}" ${deptId ? 'disabled' : ''} class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs outline-none focus:border-blue-500 transition-colors dark:bg-slate-900/60 dark:border-slate-800">
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Vision</label>
+                    <textarea name="vision" rows="2" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs outline-none dark:bg-slate-900/60 dark:border-slate-800">${dept.vision || ''}</textarea>
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Mission</label>
+                    <textarea name="mission" rows="2" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs outline-none dark:bg-slate-900/60 dark:border-slate-800">${dept.mission || ''}</textarea>
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Overview</label>
+                    <textarea name="overview" rows="3" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs outline-none dark:bg-slate-900/60 dark:border-slate-800">${dept.overview || ''}</textarea>
+                </div>
+                
+                <button type="submit" class="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition-colors">Submit</button>
+            </form>
+        </div>
+    `;
+    openModal(html);
+}
+
+async function submitDepartmentForm(event, deptId = null) {
+    event.preventDefault();
+    const form = event.target;
+    const formData = new FormData(form);
+
+    const url = deptId ? `/api/admin/departments/${deptId}/` : `/api/admin/departments/`;
+    const method = deptId ? 'PUT' : 'POST';
+
+    try {
+        const response = await fetch(url, {
+            method: method,
+            headers: { 'X-CSRFToken': getCookie('csrftoken') },
+            body: formData
+        });
+
+        if (response.ok) {
+            showToast('Department configuration updated successfully!', 'success');
+            closeModal();
+            loadDepartments();
+            renderAdminDashboardPanel();
+        } else {
+            const err = await response.json();
+            showToast(err.error || 'Failed to save department details.', 'error');
+        }
+    } catch (err) {
+        showToast('Communication fail.', 'error');
+    }
+}
+
+async function deleteDepartment(deptId) {
+    if (!confirm('Are you sure you want to delete this department? All staff, faculty and notices will be deleted.')) return;
+    try {
+        const response = await fetch(`/api/admin/departments/${deptId}/`, {
+            method: 'DELETE',
+            headers: { 'X-CSRFToken': getCookie('csrftoken') }
+        });
+        if (response.ok) {
+            showToast('Department deleted successfully.', 'success');
+            loadDepartments();
+            renderAdminDashboardPanel();
+        } else {
+            showToast('Could not delete department.', 'error');
+        }
+    } catch (err) {
+        showToast('Server error.', 'error');
+    }
+}
+
+// Staff Modal Setup (Super Admin)
+async function openStaffModal(staffId = null) {
+    let staff = { username: '', email: '', department: '' };
+    if (staffId) {
+        const staffRes = await fetch('/api/admin/staff/');
+        const staffList = staffRes.ok ? await staffRes.json() : [];
+        staff = staffList.find(st => st.id === staffId) || staff;
+    }
+
+    const deptOptions = `<option value="" ${!staff.department_id ? 'selected' : ''}>General (No Department)</option>` + state.departments.map(d => `
+        <option value="${d.id}" ${staff.department_id === d.id ? 'selected' : ''}>${d.name} (${d.code})</option>
+    `).join('');
+
+    const html = `
+        <div class="p-6 space-y-6">
+            <div class="flex justify-between items-center">
+                <h4 class="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">${staffId ? 'Edit Staff Account' : 'Create Staff Account'}</h4>
+                <button onclick="closeModal()" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"><i data-lucide="x" class="w-4 h-4"></i></button>
+            </div>
+            
+            <form onsubmit="submitStaffForm(event, ${staffId})" class="space-y-4">
+                <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Username</label>
+                    <input type="text" name="username" required value="${staff.username}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs outline-none focus:border-blue-500 transition-colors dark:bg-slate-900/60 dark:border-slate-800">
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Email Address</label>
+                    <input type="email" name="email" required value="${staff.email || ''}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs outline-none focus:border-blue-500 transition-colors dark:bg-slate-900/60 dark:border-slate-800">
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Password ${staffId ? '(Leave blank to keep current)' : ''}</label>
+                    <input type="password" name="password" ${staffId ? '' : 'required'} class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs outline-none focus:border-blue-500 transition-colors dark:bg-slate-900/60 dark:border-slate-800">
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Link to Department</label>
+                    <select name="department" required class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs outline-none focus:border-blue-500 transition-colors dark:bg-slate-900/60 dark:border-slate-800">
+                        <option value="">Choose department...</option>
+                        ${deptOptions}
+                    </select>
+                </div>
+                
+                <button type="submit" class="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition-colors">Submit</button>
+            </form>
+        </div>
+    `;
+    openModal(html);
+}
+
+async function submitStaffForm(event, staffId = null) {
+    event.preventDefault();
+    const form = event.target;
+    const formData = new FormData(form);
+    const payload = Object.fromEntries(formData.entries());
+
+    if (payload.department) {
+        payload.department = parseInt(payload.department);
+    }
+
+    const url = staffId ? `/api/admin/staff/${staffId}/` : `/api/admin/staff/`;
+    const method = staffId ? 'PUT' : 'POST';
+
+    try {
+        const response = await fetch(url, {
+            method: method,
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+            body: JSON.stringify(payload)
+        });
+
+        if (response.ok) {
+            showToast('Staff user profile updated.', 'success');
+            closeModal();
+            renderAdminDashboardPanel();
+        } else {
+            const err = await response.json();
+            showToast(err.error || 'Failed to modify staff details.', 'error');
+        }
+    } catch (err) {
+        showToast('Communication error.', 'error');
+    }
+}
+
+async function deleteStaff(staffId) {
+    if (!confirm('Are you sure you want to delete this staff account?')) return;
+    try {
+        const response = await fetch(`/api/admin/staff/${staffId}/`, {
+            method: 'DELETE'
+        });
+        if (response.ok) {
+            showToast('Staff account deleted.', 'success');
+            renderAdminDashboardPanel();
+        } else {
+            showToast('Failed to delete staff account.', 'error');
+        }
+    } catch (err) {
+        showToast('Server error.', 'error');
+    }
+}
+
+// Generic Staff Item Add / Edit Modal
+async function openItemModal(modelType, itemId = null) {
+    const deptId = getActiveDepartmentId();
+    let item = {};
+    
+    if (itemId) {
+        // Fetch existing item details
+        const response = await fetch(`/api/departments/${state.currentUser.department_code}/`);
+        if (response.ok) {
+            const data = await response.json();
+            
+            // Map models
+            const maps = {
+                'faculty': data.faculties,
+                'labs': data.labs,
+                'placements': data.placements,
+                'events': data.events,
+                'notices': data.notices,
+                'downloads': data.downloads,
+                'newsletters': data.newsletters // wait, staff newsletters might be pending so let's load all and filter
+            };
+            
+            let list = maps[modelType] || [];
+            if (modelType === 'newsletters') {
+                const nlRes = await fetch(`/api/newsletters/`);
+                if (nlRes.ok) {
+                    const all = await nlRes.json();
+                    list = all.filter(n => n.department_id === deptId);
+                }
+            }
+            
+            item = list.find(x => x.id === itemId) || {};
+        }
+    }
+
+    // Modal forms HTML factory
+    let formFieldsHtml = '';
+    
+    if (modelType === 'faculty') {
+        formFieldsHtml = `
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Full Name</label>
+                <input type="text" name="name" required value="${item.name || ''}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Designation</label>
+                <input type="text" name="designation" required value="${item.designation || ''}" placeholder="Assistant Professor / Lecturer" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+            <div class="grid grid-cols-2 gap-4">
+                <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Qualification</label>
+                    <input type="text" name="qualification" required value="${item.qualification || ''}" placeholder="M.Tech / B.E." class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Experience</label>
+                    <input type="text" name="experience" required value="${item.experience || ''}" placeholder="8 Years" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+                </div>
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Email</label>
+                <input type="email" name="email" value="${item.email || ''}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+            <div class="flex items-center gap-2">
+                <input type="checkbox" name="is_hod" value="true" ${item.is_hod ? 'checked' : ''} class="rounded text-blue-600 focus:ring-blue-500 h-4 w-4">
+                <label class="text-xs font-semibold text-slate-600">Is Head of Department (HOD)</label>
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Photo Upload</label>
+                <input type="file" name="photo" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+        `;
+    }
+
+    else if (modelType === 'labs') {
+        formFieldsHtml = `
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Laboratory Name</label>
+                <input type="text" name="name" required value="${item.name || ''}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Equipments & Infrastructure</label>
+                <textarea name="equipment" rows="3" required class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs outline-none">${item.equipment || ''}</textarea>
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Lab Photo</label>
+                <input type="file" name="image" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+        `;
+    }
+
+    else if (modelType === 'placements') {
+        formFieldsHtml = `
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Student Name</label>
+                <input type="text" name="student_name" required value="${item.student_name || ''}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Recruiting Company</label>
+                <input type="text" name="company_name" required value="${item.company_name || ''}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+            <div class="grid grid-cols-2 gap-4">
+                <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Salary Package</label>
+                    <input type="text" name="package" required value="${item.package || ''}" placeholder="4.2 LPA" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Academic Year</label>
+                    <input type="number" name="year" required value="${item.year || 2026}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+                </div>
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Photo Upload</label>
+                <input type="file" name="photo" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+        `;
+    }
+
+    else if (modelType === 'events') {
+        formFieldsHtml = `
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Event / Seminar Title</label>
+                <input type="text" name="title" required value="${item.title || ''}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Description / Brief Report</label>
+                <textarea name="description" rows="3" required class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs outline-none">${item.description || ''}</textarea>
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Date of Expert Lecture</label>
+                <input type="date" name="date" required value="${item.date || ''}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Cover Photo</label>
+                <input type="file" name="image" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+        `;
+    }
+
+    else if (modelType === 'notices') {
+        formFieldsHtml = `
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Notice / Circular Title</label>
+                <input type="text" name="title" required value="${item.title || ''}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Content details</label>
+                <textarea name="content" rows="4" required class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs outline-none">${item.content || ''}</textarea>
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">File Attachment (PDF / Document)</label>
+                <input type="file" name="file_attachment" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+        `;
+    }
+
+    else if (modelType === 'downloads') {
+        formFieldsHtml = `
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Document Title</label>
+                <input type="text" name="title" required value="${item.title || ''}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Category Type</label>
+                <select name="category" required class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs">
+                    <option value="NOTES" ${item.category === 'NOTES' ? 'selected' : ''}>Syllabus Notes / PDF</option>
+                    <option value="SYLLABUS" ${item.category === 'SYLLABUS' ? 'selected' : ''}>Academic Curriculum / Syllabus</option>
+                    <option value="PAPERS" ${item.category === 'PAPERS' ? 'selected' : ''}>Previous Semester papers</option>
+                </select>
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Upload File (PDF / Word)</label>
+                <input type="file" name="file" ${itemId ? '' : 'required'} class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+        `;
+    }
+
+    else if (modelType === 'newsletters') {
+        formFieldsHtml = `
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Newsletter Title / Volume</label>
+                <input type="text" name="title" required value="${item.title || ''}" placeholder="e.g. ByteQuest Volume 12, Issue 2" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs">
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Newsletter Description (Faculty, labs updates etc.)</label>
+                <textarea name="description" rows="4" required class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs outline-none">${item.description || ''}</textarea>
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Event details (Hackathons, Workshops, Visits highlights)</label>
+                <textarea name="event_details" rows="3" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs outline-none">${item.event_details || ''}</textarea>
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Newsletter PDF Attachment (Mandatory)</label>
+                <input type="file" name="pdf_attachment" ${itemId ? '' : 'required'} class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+        `;
+    }
+
+    const html = `
+        <div class="p-6 space-y-6">
+            <div class="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-2">
+                <h4 class="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-widest">${itemId ? 'Edit Item' : 'Add Item'}</h4>
+                <button onclick="closeModal()" class="text-slate-400 hover:text-slate-650"><i data-lucide="x" class="w-4 h-4"></i></button>
+            </div>
+            <form onsubmit="submitItemForm(event, '${modelType}', ${itemId})" class="space-y-4" id="item-dialog-form">
+                ${formFieldsHtml}
+                <button type="submit" class="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition-colors uppercase tracking-widest">Save Record</button>
+            </form>
+        </div>
+    `;
+    openModal(html);
+}
+
+async function submitItemForm(event, modelType, itemId = null) {
+    event.preventDefault();
+    const form = event.target;
+    const formData = new FormData(form);
+    const deptId = getActiveDepartmentId();
+    
+    // Convert checkbox value to boolean for django serializer
+    if (modelType === 'faculty') {
+        const isHod = form.querySelector('[name="is_hod"]');
+        if (isHod) {
+            formData.set('is_hod', isHod.checked ? 'true' : 'false');
+        }
+    }
+
+    let url = itemId 
+        ? `/api/items/${modelType}/${itemId}/` 
+        : `/api/departments/${deptId}/add/${modelType}/`;
+        
+    if (modelType === 'faculty') {
+        url = itemId ? `/api/faculties/${itemId}/` : `/api/faculties/`;
+        formData.append('department', deptId);
+    } else if (modelType === 'placements') {
+        url = itemId ? `/api/placements/${itemId}/` : `/api/placements/`;
+        formData.append('department', deptId);
+    }
+    
+    const method = itemId ? 'PUT' : 'POST';
+
+    try {
+        const response = await fetch(url, {
+            method: method,
+            headers: { 'X-CSRFToken': getCookie('csrftoken'), 'X-Department-Id': getActiveDepartmentId() },
+            body: formData
+        });
+
+        if (response.ok) {
+            showToast(`${modelType} records successfully saved!`, 'success');
+            closeModal();
+            renderStaffDashboardPanel();
+            loadAllNewsletters(); // Refresh global list
+        } else {
+            const err = await response.json();
+            showToast('Field validation failed. Please check inputs.', 'error');
+        }
+    } catch (err) {
+        showToast('Server update communication issue.', 'error');
+    }
+}
+
+function loadTempDashboard() {
+    document.getElementById('view-temp-dashboard').innerHTML = `
+        <div class="max-w-4xl mx-auto px-4 py-16 text-center">
+            <h2 class="text-3xl font-bold text-slate-800 dark:text-white mb-4">Dashboard Under Construction</h2>
+            <p class="text-slate-600 dark:text-slate-400">The dashboard for your role () is currently being built. Please check back later.</p>
+        </div>
+    `;
+}
+
+
+
+
+let globalItems = { notices: [], downloads: [], contact_messages: [] };
+
+async function loadOfficeDashboard() {
+    if (!state.activeOfficeTab) state.activeOfficeTab = 'notices';
+    
+    // Fetch global items
+    try {
+        const response = await fetch('/api/office/global_items/');
+        if (response.ok) {
+            globalItems = await response.json();
+        }
+    } catch (e) { console.error("Error fetching global items", e); }
+
+    const container = document.getElementById('view-office-dashboard');
+    if (!container) return;
+
+    let contentHtml = '';
+
+    if (state.activeOfficeTab === 'notices') {
+        const rows = globalItems.notices.map(n => `
+            <tr class="border-b border-slate-100 dark:border-slate-800/50 hover:bg-slate-50/50 dark:hover:bg-slate-900/40">
+                <td class="px-4 py-3 text-xs font-bold text-slate-900 dark:text-white">${n.title}</td>
+                <td class="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">${n.date}</td>
+                <td class="px-4 py-3 flex gap-2 justify-end">
+                    <button onclick="openGlobalItemModal('notices', ${n.id})" class="p-1.5 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-500 hover:text-blue-600 dark:hover:text-orange-400"><i data-lucide="edit" class="w-4 h-4"></i></button>
+                    <button onclick="deleteGlobalItem('notices', ${n.id})" class="p-1.5 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-500 hover:text-red-500"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                </td>
+            </tr>
+        `).join('');
+
+        contentHtml = `
+            <div class="space-y-6 animate-fade-in">
+                <div class="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-2">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest">Global Notices</h3>
+                    <button onclick="openGlobalItemModal('notices')" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5"><i data-lucide="plus" class="w-4 h-4"></i> Add Notice</button>
+                </div>
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+                    <table class="w-full text-left">
+                        <thead class="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[10px] font-black uppercase text-slate-400">
+                            <tr><th class="px-4 py-3">Title</th><th class="px-4 py-3">Date</th><th class="text-right px-4 py-3">Actions</th></tr>
+                        </thead>
+                        <tbody>${rows || '<tr><td colspan="3" class="p-4 text-center text-slate-400 font-semibold">No global notices available.</td></tr>'}</tbody>
+                    </table>
+                </div>
+            </div>
+        `;
+    } else if (state.activeOfficeTab === 'downloads') {
+        const rows = globalItems.downloads.map(d => `
+            <tr class="border-b border-slate-100 dark:border-slate-800/50 hover:bg-slate-50/50 dark:hover:bg-slate-900/40">
+                <td class="px-4 py-3 text-xs font-bold text-slate-900 dark:text-white">${d.title}</td>
+                <td class="px-4 py-3 text-xs font-bold text-slate-500 dark:text-slate-400">${d.category}</td>
+                <td class="px-4 py-3 text-xs"><a href="${d.file}" target="_blank" class="text-blue-600 dark:text-orange-400 hover:underline">View File</a></td>
+                <td class="px-4 py-3 flex gap-2 justify-end">
+                    <button onclick="openGlobalItemModal('downloads', ${d.id})" class="p-1.5 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-500 hover:text-blue-600"><i data-lucide="edit" class="w-4 h-4"></i></button>
+                    <button onclick="deleteGlobalItem('downloads', ${d.id})" class="p-1.5 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-500 hover:text-red-500"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                </td>
+            </tr>
+        `).join('');
+
+        contentHtml = `
+            <div class="space-y-6 animate-fade-in">
+                <div class="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-2">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest">Global Downloads</h3>
+                    <button onclick="openGlobalItemModal('downloads')" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5"><i data-lucide="plus" class="w-4 h-4"></i> Add Download</button>
+                </div>
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+                    <table class="w-full text-left">
+                        <thead class="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[10px] font-black uppercase text-slate-400">
+                            <tr><th class="px-4 py-3">Title</th><th class="px-4 py-3">Category</th><th class="px-4 py-3">File</th><th class="text-right px-4 py-3">Actions</th></tr>
+                        </thead>
+                        <tbody>${rows || '<tr><td colspan="4" class="p-4 text-center text-slate-400 font-semibold">No global downloads available.</td></tr>'}</tbody>
+                    </table>
+                </div>
+            </div>
+        `;
+    } else if (state.activeOfficeTab === 'contact_messages') {
+        const rows = globalItems.contact_messages.map(m => `
+            <div class="bg-white dark:bg-dkte-darkCard border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm mb-4">
+                <div class="flex justify-between items-start mb-2">
+                    <div>
+                        <h4 class="text-sm font-bold text-slate-900 dark:text-white">${m.subject}</h4>
+                        <p class="text-xs text-slate-500 dark:text-slate-400">From: ${m.name} (${m.email})</p>
+                    </div>
+                    <span class="text-[10px] font-bold text-slate-400">${new Date(m.submitted_at).toLocaleDateString()}</span>
+                </div>
+                <p class="text-sm text-slate-700 dark:text-slate-300 mt-2 whitespace-pre-wrap">${m.message}</p>
+            </div>
+        `).join('');
+
+        contentHtml = `
+            <div class="space-y-6 animate-fade-in">
+                <div class="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-2">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest">General Inquiries</h3>
+                </div>
+                <div>${rows || '<div class="p-8 text-center text-slate-400 font-semibold">No general inquiries received yet.</div>'}</div>
+            </div>
+        `;
+    }
+
+    container.innerHTML = `
+        <div class="flex flex-col lg:flex-row min-h-screen bg-slate-50/50 dark:bg-[#0B1120]">
+            <!-- Sidebar -->
+            <div class="w-full lg:w-64 bg-white dark:bg-[#0F172A] border-r border-slate-200 dark:border-slate-800/60 p-6 flex flex-col gap-8 shadow-sm z-10 relative">
+                <div class="flex items-center gap-3">
+                    <div class="w-8 h-8 rounded-lg bg-orange-100 dark:bg-orange-500/20 flex items-center justify-center">
+                        <i data-lucide="building" class="w-4 h-4 text-orange-600 dark:text-orange-400"></i>
+                    </div>
+                    <h3 class="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">Office Dean</h3>
+                </div>
+                <div class="flex flex-col gap-2">
+                    <button onclick="switchOfficeTab('notices')" class="w-full text-left px-4 py-3 rounded-xl text-xs font-bold transition-all ${state.activeOfficeTab === 'notices' ? 'bg-orange-500 text-white shadow-md shadow-orange-500/20' : 'text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50'}">Global Notices</button>
+                    <button onclick="switchOfficeTab('downloads')" class="w-full text-left px-4 py-3 rounded-xl text-xs font-bold transition-all ${state.activeOfficeTab === 'downloads' ? 'bg-orange-500 text-white shadow-md shadow-orange-500/20' : 'text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50'}">Global Downloads</button>
+                    <button onclick="switchOfficeTab('contact_messages')" class="w-full text-left px-4 py-3 rounded-xl text-xs font-bold transition-all ${state.activeOfficeTab === 'contact_messages' ? 'bg-orange-500 text-white shadow-md shadow-orange-500/20' : 'text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50'}">General Inquiries</button>
+                </div>
+            </div>
+            
+            <!-- Main Content Area -->
+            <div class="flex-1 p-4 lg:p-8 overflow-y-auto">
+                <div class="max-w-6xl mx-auto">${contentHtml}</div>
+            </div>
+        </div>
+    `;
+    lucide.createIcons();
+}
+
+function switchOfficeTab(tab) {
+    state.activeOfficeTab = tab;
+    loadOfficeDashboard();
+}
+
+function openGlobalItemModal(modelType, itemId = null) {
+    let item = {};
+    if (itemId) {
+        item = globalItems[modelType].find(x => x.id === itemId) || {};
+    }
+
+    let formFieldsHtml = '';
+    
+    if (modelType === 'notices') {
+        formFieldsHtml = `
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Notice Title</label>
+                <input type="text" name="title" required value="${item.title || ''}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs">
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Notice Content</label>
+                <textarea name="content" rows="4" required class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs outline-none">${item.content || ''}</textarea>
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Upload File (Optional PDF / Word)</label>
+                <input type="file" name="file_attachment" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+            <label class="flex items-center gap-2 mt-2">
+                <input type="checkbox" name="is_active" ${item.is_active !== false ? 'checked' : ''} class="rounded border-slate-300 text-blue-600 focus:ring-blue-500">
+                <span class="text-xs font-semibold text-slate-600 dark:text-slate-300">Is Active?</span>
+            </label>
+        `;
+    } else if (modelType === 'downloads') {
+        formFieldsHtml = `
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Title</label>
+                <input type="text" name="title" required value="${item.title || ''}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs">
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Category Type</label>
+                <select name="category" required class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs">
+                    <option value="NOTES" ${item.category === 'NOTES' ? 'selected' : ''}>Syllabus Notes / PDF</option>
+                    <option value="SYLLABUS" ${item.category === 'SYLLABUS' ? 'selected' : ''}>Academic Curriculum / Syllabus</option>
+                    <option value="PAPERS" ${item.category === 'PAPERS' ? 'selected' : ''}>Previous Semester papers</option>
+                    <option value="FORMS" ${item.category === 'FORMS' ? 'selected' : ''}>Admission / General Forms</option>
+                </select>
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Upload File (PDF / Word)</label>
+                <input type="file" name="file" ${itemId ? '' : 'required'} class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+            </div>
+        `;
+    }
+
+    const html = `
+        <div class="p-6 space-y-6">
+            <div class="flex justify-between items-center">
+                <h4 class="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">${itemId ? 'Edit' : 'Add'} ${modelType}</h4>
+                <button onclick="closeModal()" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"><i data-lucide="x" class="w-4 h-4"></i></button>
+            </div>
+            
+            <form onsubmit="submitGlobalItem(event, '${modelType}', ${itemId})" class="space-y-4">
+                ${formFieldsHtml}
+                <button type="submit" class="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition-colors">Submit</button>
+            </form>
+        </div>
+    `;
+    openModal(html);
+}
+
+async function submitGlobalItem(event, modelType, itemId = null) {
+    event.preventDefault();
+    const form = event.target;
+    const formData = new FormData(form);
+    
+    if (modelType === 'notices') {
+        const isActive = form.querySelector('[name="is_active"]');
+        if (isActive) formData.set('is_active', isActive.checked ? 'true' : 'false');
+    }
+
+    const url = itemId ? `/api/office/update/${modelType}/${itemId}/` : `/api/office/add/${modelType}/`;
+    const method = itemId ? 'PUT' : 'POST';
+
+    try {
+        const response = await fetch(url, {
+            method: method,
+            headers: { 'X-CSRFToken': getCookie('csrftoken') },
+            body: formData
+        });
+
+        if (response.ok) {
+            showToast('Global records successfully saved!', 'success');
+            closeModal();
+            loadOfficeDashboard();
+        } else {
+            showToast('Validation failed. Please check inputs.', 'error');
+        }
+    } catch (err) {
+        showToast('Communication fail.', 'error');
+    }
+}
+
+async function deleteGlobalItem(modelType, itemId) {
+    if (!confirm('Are you sure you want to delete this global item?')) return;
+    try {
+        const res = await fetch(`/api/office/update/${modelType}/${itemId}/`, {
+            method: 'DELETE',
+            headers: { 'X-CSRFToken': getCookie('csrftoken') }
+        });
+        if (res.ok) {
+            showToast('Global item deleted.', 'success');
+            loadOfficeDashboard();
+        } else {
+            showToast('Failed to delete global item.', 'error');
+        }
+    } catch (e) {
+        showToast('Communication issue.', 'error');
+    }
+}
+
+
+async function changeMyPassword(event) {
+    event.preventDefault();
+    const oldPass = document.getElementById('settings-old-pass').value;
+    const newPass = document.getElementById('settings-new-pass').value;
+    
+    if (newPass.length < 8) {
+        showToast('New password must be at least 8 characters long.', 'error');
+        return;
+    }
+    
+    try {
+        const response = await fetch('/api/auth/change-password/', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+            body: JSON.stringify({ old_password: oldPass, new_password: newPass })
+        });
+        
+        const data = await response.json();
+        if (response.ok) {
+            showToast('Password updated successfully!', 'success');
+            event.target.reset();
+        } else {
+            showToast(data.error || 'Failed to update password.', 'error');
+        }
+    } catch (err) {
+        showToast('Server communication error.', 'error');
     }
 }
