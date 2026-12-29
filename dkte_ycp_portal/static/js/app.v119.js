@@ -3,6 +3,17 @@ function getActiveDepartmentId() {
     return state.adminEditingDepartment || (state.currentUser && state.currentUser.department_id) || '';
 }
 
+function canManageDepartment(deptId) {
+    if (!state.currentUser) return false;
+    const role = state.currentUser.role;
+    if (['MAIN_ADMIN', 'PRINCIPAL', 'SUPER_ADMIN'].includes(role)) return true;
+    if (['HOD', 'EDITOR', 'FACULTY', 'STAFF'].includes(role)) {
+        if (!deptId) return true;
+        return String(state.currentUser.department_id) === String(deptId);
+    }
+    return false;
+}
+
 function getCookie(name) {
     let cookieValue = null;
     if (document.cookie && document.cookie !== '') {
@@ -32,6 +43,15 @@ const state = {
     activeDashboardTab: 'about',
     activeStaffTab: 'details',
     activeAdminTab: 'analytics',
+    deptSubViews: {
+        activities: 'cards',
+        toppers: 'cards',
+        alumni_talks: 'cards',
+        mous: 'cards',
+        placements: 'cards'
+    },
+    activityFilterType: 'all',
+    cachedActivities: null,
     searchQuery: '',
     charts: {}
 };
@@ -419,6 +439,13 @@ function renderLanding() {
 
     if (!grid) return;
 
+    // Bring CSE to the first position
+    state.departments.sort((a, b) => {
+        if (a.code === 'CSE') return -1;
+        if (b.code === 'CSE') return 1;
+        return 0; // maintain relative order for others
+    });
+
     if (state.departments.length === 0) {
         grid.innerHTML = `<div class="col-span-full py-10 text-center text-slate-400 font-semibold">No departments found. Please run seed_data.py or add departments.</div>`;
         return;
@@ -447,7 +474,6 @@ function renderLanding() {
                 <div class="relative z-10 flex-grow p-6 flex flex-col justify-end">
                     <span class="inline-block self-start px-2 py-0.5 text-[9px] font-extrabold text-orange-400 bg-orange-500/10 border border-orange-500/20 rounded uppercase tracking-wider mb-2">${dept.code}</span>
                     <h4 class="text-xl font-bold tracking-tight text-white group-hover:text-orange-400 transition-colors mb-2">${dept.name}</h4>
-                    <p class="text-xs text-slate-300 font-light line-clamp-2 mb-4 leading-relaxed">${dept.vision || 'Nurturing technology professionals of tomorrow.'}</p>
                     
                     <button onclick="navigateTo('dept-dashboard', {code: '${dept.code}'})" class="w-full py-2.5 bg-white/10 hover:bg-orange-500 text-white text-xs font-bold rounded-xl border border-white/20 hover:border-transparent transition-all flex items-center justify-center gap-1.5 uppercase tracking-wider">
                         View Department <i data-lucide="arrow-right" class="w-3.5 h-3.5"></i>
@@ -626,6 +652,9 @@ async function loadDepartmentDashboard(code) {
             const data = await response.json();
             state.selectedDepartment = data.department;
             state.selectedDepartmentData = data;
+            state.cachedActivities = null;
+            state.activityFilterType = 'all';
+            state.selectedAcademicYear = 'all';
             
             document.getElementById('dashboard-dept-code').innerText = data.department.code;
             document.getElementById('dashboard-dept-name').innerText = data.department.name;
@@ -664,7 +693,10 @@ function renderDeptDashboardSidebar() {
 
     const tabs = [
         { id: 'about', label: 'About & Vision', icon: 'info' },
+        { id: 'toppers', label: 'Academic Toppers', icon: 'award' },
         { id: 'activities', label: 'Activities & News', icon: 'activity' },
+        { id: 'alumni_talks', label: 'Alumni Talks', icon: 'user-check' },
+        { id: 'mous', label: 'Industry MoUs', icon: 'briefcase' },
         { id: 'students', label: 'Students / Roll Call', icon: 'graduation-cap' },
         { id: 'faculty', label: 'Faculty & HOD', icon: 'users' },
         { id: 'placements', label: 'Placements', icon: 'award' }
@@ -694,6 +726,461 @@ function switchDeptDashboardTab(tabId) {
     renderDeptDashboardPanel();
 }
 
+// ==========================================
+// CSV EXPORT & TAB SUBVIEW HELPERS
+// ==========================================
+function escapeCSVCell(val) {
+    if (val === null || val === undefined) return '""';
+    let str = String(val).trim();
+    // Strip HTML tags if any
+    str = str.replace(/<[^>]*>/g, '');
+    // Escape double quotes
+    str = str.replace(/"/g, '""');
+    return `"${str}"`;
+}
+
+function downloadCSV(csvContent, fileName) {
+    const blob = new Blob(["\uFEFF" + csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.setAttribute('href', url);
+    link.setAttribute('download', fileName);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+}
+
+function setDeptTabSubView(tabKey, subView) {
+    if (!state.deptSubViews) state.deptSubViews = {};
+    state.deptSubViews[tabKey] = subView;
+    renderDeptDashboardPanel();
+}
+
+function filterDepartmentActivities(filterType) {
+    state.activityFilterType = filterType;
+    if (state.cachedActivities) {
+        renderDepartmentActivitiesContent(state.cachedActivities);
+    } else {
+        renderDeptDashboardPanel();
+    }
+}
+
+function filterDepartmentAcademicYear(year) {
+    state.selectedAcademicYear = year;
+    if (state.activeDashboardTab === 'activities' && state.cachedActivities) {
+        renderDepartmentActivitiesContent(state.cachedActivities);
+    } else {
+        renderDeptDashboardPanel();
+    }
+}
+
+function getAcademicYearOptionsHtml(selectedValue = '2025-26') {
+    const years = ['2024-25', '2025-26', '2026-27', '2027-28', '2028-29', '2029-30'];
+    return years.map(y => `<option value="${y}" ${selectedValue === y ? 'selected' : ''}>${y}</option>`).join('');
+}
+
+function renderDeptTabHeader(tabKey, title, subtitle, icon, showActivityDropdown = false) {
+    const currentSubView = (state.deptSubViews && state.deptSubViews[tabKey]) || 'cards';
+    const selectedYear = state.selectedAcademicYear || 'all';
+    
+    return `
+        <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-slate-150 dark:border-slate-800 pb-4 mb-6">
+            <div>
+                <h3 class="text-md md:text-lg font-bold text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-2">
+                    <i data-lucide="${icon}" class="w-5 h-5 text-orange-500"></i>
+                    ${title}
+                </h3>
+                <p class="text-xs text-slate-500 mt-0.5">${subtitle}</p>
+            </div>
+            
+            <div class="flex items-center gap-2.5 flex-wrap w-full sm:w-auto">
+                ${showActivityDropdown ? `
+                    <div class="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm">
+                        <label for="activity-type-filter" class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Activity:</label>
+                        <select id="activity-type-filter" onchange="filterDepartmentActivities(this.value)" class="bg-transparent text-xs font-bold text-slate-700 dark:text-slate-300 outline-none cursor-pointer">
+                            <option value="all" ${(state.activityFilterType || 'all') === 'all' ? 'selected' : ''}>📌 All Activities (सर्व)</option>
+                            <option value="expert-lectures" ${state.activityFilterType === 'expert-lectures' ? 'selected' : ''}>🎤 Expert Lectures</option>
+                            <option value="industrial-visits" ${state.activityFilterType === 'industrial-visits' ? 'selected' : ''}>🏭 Industrial Visits</option>
+                            <option value="cocurricular" ${state.activityFilterType === 'cocurricular' ? 'selected' : ''}>🏆 Co-Curricular</option>
+                            <option value="extracurricular" ${state.activityFilterType === 'extracurricular' ? 'selected' : ''}>🎯 Extra-Curricular</option>
+                            <option value="alumni-talks" ${state.activityFilterType === 'alumni-talks' ? 'selected' : ''}>🎓 Alumni Talks</option>
+                        </select>
+                    </div>
+                ` : ''}
+
+                <!-- Academic Year Filter Dropdown -->
+                <div class="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm">
+                    <label for="dept-academic-year-filter" class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">AY:</label>
+                    <select id="dept-academic-year-filter" onchange="filterDepartmentAcademicYear(this.value)" class="bg-transparent text-xs font-bold text-slate-700 dark:text-slate-300 outline-none cursor-pointer">
+                        <option value="all" ${selectedYear === 'all' ? 'selected' : ''}>📅 All Years (सर्व)</option>
+                        <option value="2024-25" ${selectedYear === '2024-25' ? 'selected' : ''}>2024-25</option>
+                        <option value="2025-26" ${selectedYear === '2025-26' ? 'selected' : ''}>2025-26</option>
+                        <option value="2026-27" ${selectedYear === '2026-27' ? 'selected' : ''}>2026-27</option>
+                    </select>
+                </div>
+
+                <!-- View Switcher Tabs: Card View | Table View -->
+                <div class="inline-flex p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-inner">
+                    <button onclick="setDeptTabSubView('${tabKey}', 'cards')" class="px-3 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${currentSubView === 'cards' ? 'bg-white dark:bg-dkte-darkCard text-orange-600 dark:text-orange-400 shadow-sm' : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'}">
+                        <i data-lucide="layout-grid" class="w-3.5 h-3.5"></i> Card View
+                    </button>
+                    <button onclick="setDeptTabSubView('${tabKey}', 'table')" class="px-3 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${currentSubView === 'table' ? 'bg-white dark:bg-dkte-darkCard text-orange-600 dark:text-orange-400 shadow-sm' : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'}">
+                        <i data-lucide="table" class="w-3.5 h-3.5"></i> Table View
+                    </button>
+                </div>
+
+                <!-- Export CSV Button -->
+                <button onclick="exportDeptTabCSV('${tabKey}')" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm shadow-emerald-600/20 transition-all hover:scale-[1.02] active:scale-[0.98]" title="Export this table to CSV spreadsheet for newsletter / reporting">
+                    <i data-lucide="download" class="w-3.5 h-3.5"></i> Export CSV
+                </button>
+            </div>
+        </div>
+    `;
+}
+
+function renderDepartmentActivitiesContent(activities) {
+    const cont = document.getElementById('dept-activities-content');
+    if (!cont) return;
+
+    const dept = (state.selectedDepartmentData && state.selectedDepartmentData.department) || state.selectedDepartment || {};
+    const filter = state.activityFilterType || 'all';
+    const selectedYear = state.selectedAcademicYear || 'all';
+
+    let filtered = activities || [];
+    if (filter !== 'all') {
+        filtered = filtered.filter(a => a._modelType === filter);
+    }
+    if (selectedYear !== 'all') {
+        filtered = filtered.filter(a => (a.academic_year || '2025-26') === selectedYear);
+    }
+
+    const subView = (state.deptSubViews && state.deptSubViews.activities) || 'cards';
+
+    if (filtered.length === 0) {
+        cont.innerHTML = `<div class="p-12 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl"><p class="text-slate-500 font-medium">No activities found for the selected category / academic year.</p></div>`;
+        return;
+    }
+
+    if (subView === 'cards') {
+        cont.innerHTML = `
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                ${filtered.map(item => `
+                    <div class="bg-white dark:bg-dkte-darkCard border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow relative overflow-hidden group flex flex-col justify-between">
+                        <div class="absolute top-0 left-0 w-1 h-full bg-orange-500"></div>
+                        <div>
+                            ${item.photo ? `
+                                <div class="mb-3.5 overflow-hidden rounded-xl h-44 w-full bg-slate-100 dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800">
+                                    <img src="${item.photo}" alt="${item._title || 'Activity Photo'}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
+                                </div>
+                            ` : ''}
+                            <div class="flex items-center gap-3 mb-3">
+                                <div class="w-8 h-8 rounded-full bg-orange-500/10 flex items-center justify-center text-orange-500">
+                                    <i data-lucide="mic" class="w-4 h-4"></i>
+                                </div>
+                                <div>
+                                    <span class="text-[10px] font-bold text-slate-500 uppercase tracking-widest">${item.department_name || dept.name || 'Department'}</span>
+                                    <p class="text-xs font-semibold text-slate-800 dark:text-slate-200">${item._typeLabel || 'Activity'}</p>
+                                </div>
+                            </div>
+                            <h4 class="text-sm font-bold text-slate-900 dark:text-white mb-2 leading-snug">"${item._title || item.topic}"</h4>
+                            <p class="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 mb-3">${item._desc || ''}</p>
+                        </div>
+                        <div class="flex items-center justify-between mt-auto pt-3 border-t border-slate-100 dark:border-slate-800/60">
+                            <span class="text-[10px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded">Date: ${item.date_of_lecture || item.date_of_visit || item.date || item.date_of_talk || 'N/A'}</span>
+                            <span class="text-[10px] font-extrabold text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/40 px-2 py-0.5 rounded border border-orange-200 dark:border-orange-800/40">AY: ${item.academic_year || '2025-26'}</span>
+                        </div>
+                    </div>
+                `).join('')}
+            </div>
+        `;
+    } else {
+        // Table View
+        cont.innerHTML = `
+            <div class="bg-white dark:bg-dkte-darkCard rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left text-xs">
+                        <thead class="bg-slate-50 dark:bg-slate-900/60 text-slate-500 border-b border-slate-200 dark:border-slate-800 uppercase font-bold tracking-wider">
+                            <tr>
+                                <th class="px-4 py-3.5 text-center w-12">Sr.</th>
+                                <th class="px-4 py-3.5 w-32">Category</th>
+                                <th class="px-4 py-3.5">Title / Topic / Event</th>
+                                <th class="px-4 py-3.5">Resource Person / Industry / Student</th>
+                                <th class="px-4 py-3.5 w-24">Date</th>
+                                <th class="px-4 py-3.5 text-center w-20">Photo</th>
+                                <th class="px-4 py-3.5">Target / Beneficiaries / Details</th>
+                                <th class="px-4 py-3.5 text-center w-20">AY</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                            ${filtered.map((item, idx) => {
+                                let person = item.expert_name || item.name_of_industry || item.alumni_name || item.participant_name || '-';
+                                let details = '-';
+                                if (item._modelType === 'expert-lectures') details = `${item.year_semester || ''} (${item.no_of_beneficiary || 0} students)`;
+                                else if (item._modelType === 'industrial-visits') details = `${item.class_year || ''} (${item.no_of_beneficiary || 0} students)`;
+                                else if (item._modelType === 'alumni-talks') details = `${item.target_audience || ''} (${item.number_of_students_attended || 0} attended)`;
+                                else if (item._modelType === 'cocurricular' || item._modelType === 'extracurricular') details = `${item.class_year || ''} ${item.prize ? '• Prize: ' + item.prize : ''} ${item.organizing_institute ? '@ ' + item.organizing_institute : ''}`;
+
+                                let badgeColor = 'bg-blue-100 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300';
+                                if (item._modelType === 'industrial-visits') badgeColor = 'bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300';
+                                if (item._modelType === 'cocurricular' || item._modelType === 'extracurricular') badgeColor = 'bg-purple-100 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300';
+                                if (item._modelType === 'alumni-talks') badgeColor = 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300';
+
+                                return `
+                                    <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
+                                        <td class="px-4 py-3.5 text-center font-bold text-slate-400">${idx + 1}</td>
+                                        <td class="px-4 py-3.5"><span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider ${badgeColor}">${item._typeLabel}</span></td>
+                                        <td class="px-4 py-3.5 font-bold text-slate-800 dark:text-slate-100">${item._title || item.topic || item.type_of_activity || '-'}</td>
+                                        <td class="px-4 py-3.5 text-slate-600 dark:text-slate-300 font-medium">${person}</td>
+                                        <td class="px-4 py-3.5 text-slate-500 font-mono text-[11px]">${item.date_of_lecture || item.date_of_visit || item.date || item.date_of_talk || 'N/A'}</td>
+                                        <td class="px-4 py-3.5 text-center">
+                                            ${item.photo ? `
+                                                <a href="${item.photo}" target="_blank" class="inline-flex items-center gap-1 px-2 py-1 rounded bg-orange-50 hover:bg-orange-100 text-orange-600 dark:bg-orange-950/60 dark:text-orange-300 font-bold text-[10px] border border-orange-200 dark:border-orange-800/40 transition-colors" title="View uploaded event photo">
+                                                    <i data-lucide="image" class="w-3 h-3"></i> View
+                                                </a>
+                                            ` : '<span class="text-slate-300 dark:text-slate-600 text-[11px]">-</span>'}
+                                        </td>
+                                        <td class="px-4 py-3.5 text-slate-500">${details}</td>
+                                        <td class="px-4 py-3.5 text-center font-bold text-slate-400">${item.academic_year || '2025-26'}</td>
+                                    </tr>
+                                `;
+                            }).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        `;
+    }
+    if (window.lucide) window.lucide.createIcons();
+}
+
+function exportDeptTabCSV(tabKey) {
+    const data = state.selectedDepartmentData || {};
+    const dept = data.department || state.selectedDepartment || {};
+    const deptCode = dept.code || 'DEPT';
+    const selectedYear = state.selectedAcademicYear || 'all';
+    const yearTag = selectedYear === 'all' ? 'AllYears' : selectedYear;
+    let csvRows = [];
+    let fileName = `${deptCode}_data_${yearTag}.csv`;
+
+    if (tabKey === 'activities') {
+        const activities = state.cachedActivities || [];
+        const filter = state.activityFilterType || 'all';
+        let filtered = filter === 'all' 
+            ? activities 
+            : activities.filter(a => a._modelType === filter);
+
+        if (selectedYear !== 'all') {
+            filtered = filtered.filter(a => (a.academic_year || '2025-26') === selectedYear);
+        }
+
+        if (filtered.length === 0) {
+            showToast(`No activities found to export for ${selectedYear === 'all' ? 'any academic year' : 'AY ' + selectedYear}.`, 'info');
+            return;
+        }
+
+        fileName = `${deptCode}_Activities_${filter}_${yearTag}.csv`;
+
+        if (filter === 'expert-lectures') {
+            csvRows.push(['Sr No', 'Topic', 'Resource Person / Expert', 'Date of Lecture', 'Year / Semester', 'Beneficiaries Count', 'Coordinator', 'PO/PSO Relevance', 'Academic Year'].map(escapeCSVCell).join(','));
+            filtered.forEach((item, idx) => {
+                csvRows.push([
+                    idx + 1,
+                    item.topic || item._title || '',
+                    item.expert_name || '',
+                    item.date_of_lecture || '',
+                    item.year_semester || '',
+                    item.no_of_beneficiary || 0,
+                    item.name_of_coordinator || '',
+                    item.relevance_po_pso || '',
+                    item.academic_year || '2025-26'
+                ].map(escapeCSVCell).join(','));
+            });
+        } else if (filter === 'industrial-visits') {
+            csvRows.push(['Sr No', 'Name of Industry', 'Date of Visit', 'Class / Year', 'Beneficiaries Count', 'Coordinator', 'Academic Year'].map(escapeCSVCell).join(','));
+            filtered.forEach((item, idx) => {
+                csvRows.push([
+                    idx + 1,
+                    item.name_of_industry || item._title || '',
+                    item.date_of_visit || '',
+                    item.class_year || '',
+                    item.no_of_beneficiary || 0,
+                    item.name_of_coordinator || '',
+                    item.academic_year || '2025-26'
+                ].map(escapeCSVCell).join(','));
+            });
+        } else if (filter === 'cocurricular' || filter === 'extracurricular') {
+            csvRows.push(['Sr No', 'Activity Type', 'Competition / Activity Name', 'Participant Student Name', 'Enrollment No', 'Class / Year', 'Date', 'Prize / Rank', 'Organizing Institute', 'Academic Year'].map(escapeCSVCell).join(','));
+            filtered.forEach((item, idx) => {
+                csvRows.push([
+                    idx + 1,
+                    item._typeLabel || (filter === 'cocurricular' ? 'Co-Curricular' : 'Extra-Curricular'),
+                    item.type_of_activity || item._title || '',
+                    item.participant_name || '',
+                    item.participant_enrollment_no || '',
+                    item.class_year || '',
+                    item.date || '',
+                    item.prize || '',
+                    item.organizing_institute || '',
+                    item.academic_year || '2025-26'
+                ].map(escapeCSVCell).join(','));
+            });
+        } else if (filter === 'alumni-talks') {
+            csvRows.push(['Sr No', 'Alumni Speaker Name', 'Designation & Organization', 'Passout Batch', 'Topic of Talk', 'Date of Talk', 'Target Audience', 'Students Attended', 'Coordinator', 'Academic Year'].map(escapeCSVCell).join(','));
+            filtered.forEach((item, idx) => {
+                csvRows.push([
+                    idx + 1,
+                    item.alumni_name || '',
+                    item.designation_organization || '',
+                    item.passout_batch || '',
+                    item.topic || item._title || '',
+                    item.date_of_talk || '',
+                    item.target_audience || '',
+                    item.number_of_students_attended || 0,
+                    item.name_of_coordinator || '',
+                    item.academic_year || '2025-26'
+                ].map(escapeCSVCell).join(','));
+            });
+        } else {
+            // All Activities
+            csvRows.push(['Sr No', 'Activity Category', 'Title / Topic', 'Resource Person / Industry / Student', 'Date', 'Class / Beneficiaries / Details', 'Academic Year'].map(escapeCSVCell).join(','));
+            filtered.forEach((item, idx) => {
+                let person = item.expert_name || item.name_of_industry || item.alumni_name || item.participant_name || '';
+                let details = '';
+                if (item._modelType === 'expert-lectures') details = `${item.year_semester || ''} (${item.no_of_beneficiary || 0} students)`;
+                else if (item._modelType === 'industrial-visits') details = `${item.class_year || ''} (${item.no_of_beneficiary || 0} students)`;
+                else if (item._modelType === 'alumni-talks') details = `${item.target_audience || ''} (${item.number_of_students_attended || 0} attended)`;
+                else if (item._modelType === 'cocurricular' || item._modelType === 'extracurricular') details = `${item.class_year || ''} ${item.prize ? 'Prize: ' + item.prize : ''} ${item.organizing_institute ? '@ ' + item.organizing_institute : ''}`;
+                
+                csvRows.push([
+                    idx + 1,
+                    item._typeLabel || 'Activity',
+                    item._title || item.topic || item.type_of_activity || '',
+                    person,
+                    item.date_of_lecture || item.date_of_visit || item.date || item.date_of_talk || '',
+                    details,
+                    item.academic_year || '2025-26'
+                ].map(escapeCSVCell).join(','));
+            });
+        }
+    } else if (tabKey === 'toppers') {
+        let toppers = data.toppers || [];
+        if (selectedYear !== 'all') {
+            toppers = toppers.filter(t => (t.academic_year || '2025-26') === selectedYear);
+        }
+        if (toppers.length === 0) {
+            showToast(`No toppers found to export for ${selectedYear === 'all' ? 'any academic year' : 'AY ' + selectedYear}.`, 'info');
+            return;
+        }
+        fileName = `${deptCode}_Academic_Toppers_${yearTag}.csv`;
+        csvRows.push(['Sr No', 'Class / Year', 'Rank', 'Student Full Name', 'Percentage Score', 'Examination Name', 'Academic Year'].map(escapeCSVCell).join(','));
+        toppers.forEach((t, idx) => {
+            csvRows.push([
+                idx + 1,
+                t.class_year || '',
+                t.rank || '',
+                t.student_name || '',
+                t.percentage || '',
+                t.exam_name || 'Board Exam',
+                t.academic_year || '2025-26'
+            ].map(escapeCSVCell).join(','));
+        });
+    } else if (tabKey === 'alumni_talks') {
+        let talks = data.alumni_talks || [];
+        if (selectedYear !== 'all') {
+            talks = talks.filter(at => (at.academic_year || '2025-26') === selectedYear);
+        }
+        if (talks.length === 0) {
+            showToast(`No alumni talks found to export for ${selectedYear === 'all' ? 'any academic year' : 'AY ' + selectedYear}.`, 'info');
+            return;
+        }
+        fileName = `${deptCode}_Alumni_Talks_${yearTag}.csv`;
+        csvRows.push(['Sr No', 'Alumni Speaker Name', 'Designation & Organization', 'Passout Batch', 'Topic of Talk', 'Date of Talk', 'Target Audience', 'Students Attended', 'Coordinator', 'Academic Year'].map(escapeCSVCell).join(','));
+        talks.forEach((at, idx) => {
+            csvRows.push([
+                idx + 1,
+                at.alumni_name || '',
+                at.designation_organization || '',
+                at.passout_batch || '',
+                at.topic || '',
+                at.date_of_talk || '',
+                at.target_audience || '',
+                at.number_of_students_attended || 0,
+                at.name_of_coordinator || '',
+                at.academic_year || '2025-26'
+            ].map(escapeCSVCell).join(','));
+        });
+    } else if (tabKey === 'mous') {
+        let mous = data.mous || [];
+        if (selectedYear !== 'all') {
+            mous = mous.filter(m => (m.academic_year || '2025-26') === selectedYear);
+        }
+        if (mous.length === 0) {
+            showToast(`No MOUs found to export for ${selectedYear === 'all' ? 'any academic year' : 'AY ' + selectedYear}.`, 'info');
+            return;
+        }
+        fileName = `${deptCode}_Industry_MOUs_${yearTag}.csv`;
+        csvRows.push(['Sr No', 'Company / Industry Partner', 'Validity Duration', 'Start Date', 'End Date', 'Scope & Objective', 'Academic Year'].map(escapeCSVCell).join(','));
+        mous.forEach((m, idx) => {
+            csvRows.push([
+                idx + 1,
+                m.company_name || '',
+                m.validity_duration || 'Active',
+                m.start_date || '',
+                m.end_date || '',
+                m.objective_scope || '',
+                m.academic_year || '2025-26'
+            ].map(escapeCSVCell).join(','));
+        });
+    } else if (tabKey === 'placements') {
+        let placements = data.placements || [];
+        if (selectedYear !== 'all') {
+            placements = placements.filter(p => (p.academic_year || '2025-26') === selectedYear);
+        }
+        if (placements.length === 0) {
+            showToast(`No placements found to export for ${selectedYear === 'all' ? 'any academic year' : 'AY ' + selectedYear}.`, 'info');
+            return;
+        }
+        fileName = `${deptCode}_Placements_${yearTag}.csv`;
+        csvRows.push(['Sr No', 'Student Full Name', 'Company Name', 'Package (LPA)', 'Passing Year', 'Academic Year'].map(escapeCSVCell).join(','));
+        placements.forEach((p, idx) => {
+            csvRows.push([
+                idx + 1,
+                p.student_name || '',
+                p.company_name || '',
+                p.package || '',
+                p.year || '',
+                p.academic_year || '2025-26'
+            ].map(escapeCSVCell).join(','));
+        });
+    } else if (tabKey === 'students') {
+        if (!publicStudentsData || publicStudentsData.length === 0) {
+            showToast('No students found to export.', 'info');
+            return;
+        }
+        const classSelect = document.getElementById('public-class-select');
+        const className = classSelect ? classSelect.value : 'SY';
+        fileName = `${deptCode}_RollCall_${className}_${yearTag}.csv`;
+        csvRows.push(['Sr No', 'Enrollment No', 'Roll No', 'Student Full Name', 'Class / Year', 'Contact No'].map(escapeCSVCell).join(','));
+        publicStudentsData.forEach((s, idx) => {
+            csvRows.push([
+                idx + 1,
+                s.enroll_no || '',
+                s.roll_no || '',
+                s.name || '',
+                s.class_name || className,
+                s.contact_no || ''
+            ].map(escapeCSVCell).join(','));
+        });
+    }
+
+    if (csvRows.length > 0) {
+        const csvString = csvRows.join('\r\n');
+        downloadCSV(csvString, fileName);
+        showToast(`Exported ${fileName} successfully!`, 'success');
+    }
+}
+
 function renderDeptDashboardPanel() {
     const panels = document.getElementById('dept-dashboard-panels');
     if (!panels) return;
@@ -702,66 +1189,131 @@ function renderDeptDashboardPanel() {
     const dept = data.department;
 
     if (state.activeDashboardTab === 'about') {
-        panels.innerHTML = `
-            <div class="space-y-8 animate-fade-in">
-                <div class="p-6 rounded-2xl bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 shadow-sm space-y-4">
-                    <h3 class="text-lg font-bold text-slate-900 dark:text-white">Department Overview</h3>
-                    <p class="text-xs font-medium text-slate-500 dark:text-slate-400 leading-relaxed">${dept.overview || 'Welcome to our department.'}</p>
-                </div>
-                  
-                  <div id="public-dept-docs-container" class="grid grid-cols-1 md:grid-cols-3 gap-6 pt-4 border-t border-slate-100 dark:border-slate-800">
-                      <!-- Docs will load here -->
-                  </div>
-                
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    <div class="p-6 rounded-2xl bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 shadow-sm space-y-3">
-                        <div class="flex items-center gap-2 text-blue-600 dark:text-orange-400 font-bold text-sm"><i data-lucide="target" class="w-5 h-5"></i> VISION</div>
-                        <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${dept.vision || 'To achieve academic excellence.'}</p>
-                    </div>
-                    <div class="p-6 rounded-2xl bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 shadow-sm space-y-3">
-                        <div class="flex items-center gap-2 text-blue-600 dark:text-orange-400 font-bold text-sm"><i data-lucide="compass" class="w-5 h-5"></i> MISSION</div>
-                        <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${dept.mission || 'Provide quality based knowledge.'}</p>
+        let bgStyle = 'background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);';
+        let decorationHtml = '';
+        const deptCode = dept.code;
+        
+        if (deptCode === 'CSE' || deptCode === 'AIML') {
+            bgStyle = `background: linear-gradient(135deg, rgba(15,23,42,0.92) 0%, rgba(30,41,59,0.92) 100%), url('https://images.unsplash.com/photo-1555066931-4365d14bab8c?q=80&w=2070&auto=format&fit=crop') center/cover;`;
+            decorationHtml = `
+                <div class="absolute inset-0 overflow-hidden pointer-events-none rounded-2xl opacity-20">
+                    <div class="text-[8px] text-green-500 font-mono whitespace-pre absolute top-4 left-4 opacity-50">
+const init = async () => {
+  await system.boot();
+  console.log("Welcome User");
+};
                     </div>
                 </div>
-            </div>
-        `;
-    }
+            `;
+        } else if (deptCode === 'ENTC') {
+            bgStyle = `background: linear-gradient(135deg, rgba(6,78,59,0.92) 0%, rgba(2,44,34,0.92) 100%), url('https://images.unsplash.com/photo-1518770660439-4636190af475?q=80&w=2070&auto=format&fit=crop') center/cover;`;
+            decorationHtml = `
+                <div class="absolute inset-0 overflow-hidden pointer-events-none rounded-2xl opacity-20">
+                    <div class="text-[10px] text-emerald-400 font-mono whitespace-pre absolute top-4 left-4 opacity-50">
+[SYS] Initializing Telecom Protocols...
+[OK]  Bandwidth Allocation: Max
+                    </div>
+                </div>
+            `;
+        } else if (deptCode === 'MECH') {
+            bgStyle = `background: linear-gradient(135deg, rgba(23,23,23,0.92) 0%, rgba(67,20,7,0.92) 100%), url('https://images.unsplash.com/photo-1581091226825-a6a2a5aee158?q=80&w=2070&auto=format&fit=crop') center/cover;`;
+            decorationHtml = `
+                <div class="absolute inset-0 overflow-hidden pointer-events-none rounded-2xl opacity-20">
+                    <div class="text-[10px] text-orange-500 font-mono whitespace-pre absolute top-4 left-4 opacity-50">
+[SYS] Activating Machinery Systems...
+[OK]  Engine Diagnostics: Nominal
+                    </div>
+                </div>
+            `;
+        } else if (deptCode === 'MECHATRONICS') {
+            bgStyle = `background: linear-gradient(135deg, rgba(15,23,42,0.92) 0%, rgba(139,92,246,0.2) 100%), url('https://images.unsplash.com/photo-1485827404703-89b55fcc595e?q=80&w=2070&auto=format&fit=crop') center/cover;`;
+            decorationHtml = `
+                <div class="absolute inset-0 overflow-hidden pointer-events-none rounded-2xl opacity-20">
+                    <div class="text-[10px] text-purple-400 font-mono whitespace-pre absolute top-4 left-4 opacity-50">
+[SYS] Initializing Robotics AI...
+[OK]  Sensors Calibrated
+                    </div>
+                </div>
+            `;
+        } else if (deptCode === 'CIVIL') {
+            bgStyle = `background: linear-gradient(135deg, rgba(15,23,42,0.92) 0%, rgba(14,116,144,0.92) 100%), url('https://images.unsplash.com/photo-1541888086225-f67355152fa2?q=80&w=2070&auto=format&fit=crop') center/cover;`;
+            decorationHtml = `
+                <div class="absolute inset-0 overflow-hidden pointer-events-none rounded-2xl opacity-20">
+                    <div class="text-[10px] text-cyan-400 font-mono whitespace-pre absolute top-4 left-4 opacity-50">
+[SYS] Loading Structural Blueprints...
+[OK]  Material Strength: Certified
+                    </div>
+                </div>
+            `;
+        } else if (deptCode === 'EE') {
+            bgStyle = `background: linear-gradient(135deg, rgba(23,37,84,0.92) 0%, rgba(88,28,135,0.92) 100%), url('https://images.unsplash.com/photo-1473341304170-971dccb5ac1e?q=80&w=2070&auto=format&fit=crop') center/cover;`;
+            decorationHtml = `
+                <div class="absolute inset-0 overflow-hidden pointer-events-none rounded-2xl opacity-20">
+                    <div class="text-[10px] text-yellow-400 font-mono whitespace-pre absolute top-4 left-4 opacity-50">
+[SYS] Power Grid Connecting...
+[OK]  Voltage Output: High
+                    </div>
+                </div>
+            `;
+        }
 
-    else if (state.activeDashboardTab === 'students') {
         panels.innerHTML = `
-            <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm animate-fade-in">
-                <div class="flex flex-col md:flex-row justify-between items-start md:items-center border-b border-slate-100 dark:border-slate-800 pb-4 mb-6 gap-4">
-                    <h3 class="text-xl font-black text-slate-900 dark:text-white uppercase tracking-widest">Students Roll Call</h3>
-                    <div class="flex gap-2 w-full md:w-auto">
-                        <select id="public-class-select" onchange="loadPublicStudents()" class="px-4 py-2 border rounded-xl dark:bg-slate-900 dark:border-slate-700 text-sm font-bold shadow-sm">
-                            <option value="FY">FY (First Year)</option>
-                            <option value="SY">SY (Second Year)</option>
-                            <option value="TY">TY (Third Year)</option>
-                        </select>
-                        <div class="relative flex-1 md:w-64">
-                            <input type="text" id="public-student-search" onkeyup="filterPublicStudents()" placeholder="Search Name or Enroll No..." class="w-full pl-10 pr-4 py-2 border rounded-xl dark:bg-slate-900 dark:border-slate-700 text-sm shadow-sm focus:ring-2 focus:ring-blue-500 outline-none">
-                            <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-2.5"></i>
+            <div class="space-y-6 animate-fade-in">
+                
+                <!-- Themed Full-Page Style Banner -->
+                <div class="relative w-full min-h-[60vh] rounded-2xl shadow-2xl flex flex-col justify-center items-center text-center p-8 text-white border border-slate-700/50" style="${bgStyle}">
+                    ${decorationHtml}
+                    <div class="z-10 relative">
+                        <span class="px-3 py-1 text-[10px] font-black uppercase tracking-widest text-orange-400 bg-orange-500/10 border border-orange-500/30 rounded-md mb-4 inline-block shadow-lg">
+                            Welcome To
+                        </span>
+                        <h2 class="text-4xl md:text-5xl lg:text-6xl font-black tracking-tight mb-4 drop-shadow-2xl">
+                            <span class="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-emerald-400">${dept.name}</span>
+                        </h2>
+                        
+                        <div class="mt-8 flex justify-center gap-4 flex-wrap">
+                            <div class="bg-white/10 backdrop-blur-md border border-white/20 px-6 py-4 rounded-2xl flex items-center gap-4 shadow-xl">
+                                <div class="bg-blue-500/20 p-3 rounded-full text-blue-400"><i data-lucide="user-check" class="w-6 h-6"></i></div>
+                                <div class="text-left">
+                                    <div class="text-[10px] text-slate-300 uppercase tracking-wider font-bold">Head of Department</div>
+                                    <div class="text-base font-black text-white">${dept.hod_name || 'Not Assigned'}</div>
+                                </div>
+                            </div>
+                            <div class="bg-white/10 backdrop-blur-md border border-white/20 px-6 py-4 rounded-2xl flex items-center gap-4 shadow-xl">
+                                <div class="bg-orange-500/20 p-3 rounded-full text-orange-400"><i data-lucide="calendar" class="w-6 h-6"></i></div>
+                                <div class="text-left">
+                                    <div class="text-[10px] text-slate-300 uppercase tracking-wider font-bold">Establishment Year</div>
+                                    <div class="text-base font-black text-white">${dept.established_year || 'N/A'}</div>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
                 
-                <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm">
-                    <table class="w-full text-left text-sm text-slate-600 dark:text-slate-400">
-                        <thead class="bg-slate-50 dark:bg-slate-800/50 text-xs uppercase font-bold text-slate-700 dark:text-slate-300">
-                            <tr>
-                                <th class="px-6 py-4 w-20 text-center">Roll No</th>
-                                <th class="px-6 py-4">Student Name</th>
-                                <th class="px-6 py-4">Enrollment No</th>
-                            </tr>
-                        </thead>
-                        <tbody id="public-student-list" class="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
-                            <tr><td colspan="3" class="px-6 py-8 text-center text-slate-500">Loading students...</td></tr>
-                        </tbody>
-                    </table>
+                <div class="p-8 rounded-2xl bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 shadow-sm mt-6 relative overflow-hidden">
+                    <div class="absolute top-0 left-0 w-1 h-full bg-blue-500"></div>
+                    <h3 class="text-xl font-black text-slate-900 dark:text-white mb-4 uppercase tracking-widest">Department Overview</h3>
+                    <p class="text-sm font-medium text-slate-600 dark:text-slate-300 leading-relaxed">${dept.overview || 'Welcome to our department.'}</p>
+                </div>
+                
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div class="p-6 rounded-2xl bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 shadow-sm space-y-3 relative overflow-hidden group hover:border-blue-500/50 transition-colors">
+                        <div class="absolute -right-4 -top-4 opacity-5 group-hover:opacity-10 transition-opacity"><i data-lucide="target" class="w-24 h-24 text-blue-500"></i></div>
+                        <div class="flex items-center gap-2 text-blue-600 dark:text-blue-400 font-bold text-sm uppercase tracking-widest"><i data-lucide="target" class="w-5 h-5"></i> Vision</div>
+                        <p class="text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-medium relative z-10">${dept.vision || 'To achieve academic excellence.'}</p>
+                    </div>
+                    <div class="p-6 rounded-2xl bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 shadow-sm space-y-3 relative overflow-hidden group hover:border-orange-500/50 transition-colors">
+                        <div class="absolute -right-4 -top-4 opacity-5 group-hover:opacity-10 transition-opacity"><i data-lucide="compass" class="w-24 h-24 text-orange-500"></i></div>
+                        <div class="flex items-center gap-2 text-orange-600 dark:text-orange-400 font-bold text-sm uppercase tracking-widest"><i data-lucide="compass" class="w-5 h-5"></i> Mission</div>
+                        <p class="text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-medium relative z-10">${dept.mission || 'Provide quality based knowledge.'}</p>
+                    </div>
+                </div>
+
+                <div id="public-dept-docs-container" class="grid grid-cols-1 md:grid-cols-2 gap-6 pt-4 border-t border-slate-100 dark:border-slate-800">
+                    <!-- Docs will load here -->
                 </div>
             </div>
         `;
-        loadPublicStudents();
     } else if (state.activeDashboardTab === 'faculty') {
         const hod = data.faculties.find(f => f.is_hod);
         const regularFaculty = data.faculties.filter(f => !f.is_hod);
@@ -959,94 +1511,416 @@ function renderDeptDashboardPanel() {
     else if (state.activeDashboardTab === 'activities') {
         panels.innerHTML = `
             <div class="space-y-6 animate-fade-in">
-                <div class="flex items-center justify-between mb-4">
-                    <h3 class="text-lg font-bold text-slate-900 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2">Activities & News</h3>
-                </div>
-                <div id="dept-activities-list" class="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    <p class="text-slate-500 col-span-full">Loading activities...</p>
+                ${renderDeptTabHeader('activities', 'Activities & News', 'Academic guest lectures, industrial visits, alumni talks & student achievements', 'newspaper', true)}
+                <div id="dept-activities-content">
+                    <p class="text-slate-500 py-10 text-center font-medium">Loading activities...</p>
                 </div>
             </div>
         `;
-        
-        Promise.all([
-            fetch(`/api/expert-lectures/?status=APPROVED&department=${dept.id}`),
-            fetch(`/api/industrial-visits/?status=APPROVED&department=${dept.id}`),
-            fetch(`/api/cocurricular/?status=APPROVED&department=${dept.id}`),
-            fetch(`/api/extracurricular/?status=APPROVED&department=${dept.id}`)
-        ])
-        .then(responses => Promise.all(responses.map(r => r.ok ? r.json() : [])))
-        .then(dataArrays => {
-            let activities = [];
-            dataArrays[0].forEach(item => activities.push({ ...item, _typeLabel: 'Expert Lecture', _title: item.topic, _desc: `Conducted by <span class="font-semibold text-slate-800 dark:text-slate-200">${item.name_of_expert}</span>`, date_of_lecture: item.date_of_lecture }));
-            dataArrays[1].forEach(item => activities.push({ ...item, _typeLabel: 'Industrial Visit', _title: item.name_of_industry, _desc: `Beneficiaries: <span class="font-semibold text-slate-800 dark:text-slate-200">${item.no_of_beneficiary}</span>`, date_of_lecture: item.date_of_visit }));
-            dataArrays[2].forEach(item => activities.push({ ...item, _typeLabel: 'Co-Curricular', _title: item.type_of_activity, _desc: `Participant: <span class="font-semibold text-slate-800 dark:text-slate-200">${item.name_and_enrollno}</span>`, date_of_lecture: item.date }));
-            dataArrays[3].forEach(item => activities.push({ ...item, _typeLabel: 'Extra-Curricular', _title: item.type_of_activity, _desc: `Participant: <span class="font-semibold text-slate-800 dark:text-slate-200">${item.name_and_enrollno}</span>`, date_of_lecture: item.date }));
-            
-            activities.sort((a, b) => b.id - a.id);
+        if (window.lucide) window.lucide.createIcons();
 
-                const list = document.getElementById('dept-activities-list');
-                if (!list) return;
+        if (state.cachedActivities && state.cachedActivities.length > 0) {
+            renderDepartmentActivitiesContent(state.cachedActivities);
+        } else {
+            Promise.all([
+                fetch(`/api/expert-lectures/?status=APPROVED&department=${dept.id}`),
+                fetch(`/api/industrial-visits/?status=APPROVED&department=${dept.id}`),
+                fetch(`/api/cocurricular/?status=APPROVED&department=${dept.id}`),
+                fetch(`/api/extracurricular/?status=APPROVED&department=${dept.id}`),
+                fetch(`/api/alumni-talks/?status=APPROVED&department=${dept.id}`)
+            ])
+            .then(responses => Promise.all(responses.map(r => r.ok ? r.json() : [])))
+            .then(dataArrays => {
+                let activities = [];
+                dataArrays[0].forEach(item => activities.push({ ...item, _modelType: 'expert-lectures', _typeLabel: 'Expert Lecture', _title: item.topic, _desc: `Conducted by <span class="font-semibold text-slate-800 dark:text-slate-200">${item.expert_name}</span> for ${item.year_semester || ''} students.`, date_of_lecture: item.date_of_lecture }));
+                dataArrays[1].forEach(item => activities.push({ ...item, _modelType: 'industrial-visits', _typeLabel: 'Industrial Visit', _title: item.name_of_industry, _desc: `Visit to ${item.name_of_industry} (${item.class_year || ''}). Beneficiaries: <span class="font-semibold text-slate-800 dark:text-slate-200">${item.no_of_beneficiary}</span>`, date_of_lecture: item.date_of_visit }));
+                dataArrays[2].forEach(item => activities.push({ ...item, _modelType: 'cocurricular', _typeLabel: 'Co-Curricular', _title: item.type_of_activity, _desc: `Participant: <span class="font-semibold text-slate-800 dark:text-slate-200">${item.participant_name + (item.participant_enrollment_no ? ' (' + item.participant_enrollment_no + ')' : '')}</span> ${item.prize ? '• Prize: ' + item.prize : ''}`, date_of_lecture: item.date }));
+                dataArrays[3].forEach(item => activities.push({ ...item, _modelType: 'extracurricular', _typeLabel: 'Extra-Curricular', _title: item.type_of_activity, _desc: `Participant: <span class="font-semibold text-slate-800 dark:text-slate-200">${item.participant_name + (item.participant_enrollment_no ? ' (' + item.participant_enrollment_no + ')' : '')}</span> ${item.prize ? '• Prize: ' + item.prize : ''}`, date_of_lecture: item.date }));
+                (dataArrays[4] || []).forEach(item => activities.push({ ...item, _modelType: 'alumni-talks', _typeLabel: 'Alumni Talk', _title: item.topic, _desc: `Alumni Speaker: <span class="font-semibold text-slate-800 dark:text-slate-200">${item.alumni_name}</span> (${item.designation_organization || 'Alumni'})`, date_of_lecture: item.date_of_talk }));
                 
-                if (activities.length === 0) {
-                    list.innerHTML = `<div class="col-span-full p-8 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl"><p class="text-slate-500">No recent activities reported.</p></div>`;
-                    return;
-                }
-                
-                list.innerHTML = activities.map(item => `
-                    <div class="bg-white dark:bg-dkte-darkCard border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow relative overflow-hidden group">
-                        <div class="absolute top-0 left-0 w-1 h-full bg-orange-500"></div>
-                        <div class="flex items-center gap-3 mb-3">
-                            <div class="w-8 h-8 rounded-full bg-orange-500/10 flex items-center justify-center text-orange-500">
-                                <i data-lucide="mic" class="w-4 h-4"></i>
-                            </div>
-                            <div>
-                                <span class="text-[10px] font-bold text-slate-500 uppercase tracking-widest">${item.department_name}</span>
-                                <p class="text-xs font-semibold text-slate-800 dark:text-slate-200">${item._typeLabel || 'Expert Lecture'}</p>
-                            </div>
-                        </div>
-                        <h4 class="text-sm font-bold text-slate-900 dark:text-white mb-2 leading-snug">"${item._title || item.topic}"</h4>
-                        <p class="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 mb-3">${item._desc || `Conducted by <span class="font-semibold text-slate-800 dark:text-slate-200">${item.name_of_expert}</span> for ${item.year_semester} students.`}</p>
-                        <div class="flex items-center justify-between mt-auto">
-                            <span class="text-[10px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded">Date: ${item.date_of_lecture}</span>
-                        </div>
-                    </div>
-                `).join('');
-                if (window.lucide) window.lucide.createIcons();
+                activities.sort((a, b) => b.id - a.id);
+                state.cachedActivities = activities;
+                renderDepartmentActivitiesContent(activities);
             })
             .catch(err => {
-                const list = document.getElementById('dept-activities-list');
-                if (list) list.innerHTML = `<p class="text-red-500 col-span-full">Failed to load activities.</p>`;
+                const cont = document.getElementById('dept-activities-content');
+                if (cont) cont.innerHTML = `<p class="text-red-500 col-span-full py-8 text-center font-medium">Failed to load activities.</p>`;
             });
+        }
     }
     
     else if (state.activeDashboardTab === 'placements') {
-        let plcHtml = `<div class="col-span-full py-10 text-center text-slate-400">No placements recorded.</div>`;
-        if (data.placements.length > 0) {
-            plcHtml = data.placements.map(plc => {
-                const photoUrl = plc.photo || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80';
-                return `
-                    <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-xl p-4 shadow-sm flex items-center gap-4">
-                        <div class="w-14 h-14 rounded-full overflow-hidden border border-slate-250 flex-shrink-0 bg-slate-100">
-                            <img src="${photoUrl}" alt="${plc.student_name}" class="w-full h-full object-cover">
-                        </div>
-                        <div class="space-y-1">
-                            <h5 class="text-xs font-bold text-slate-900 dark:text-white">${plc.student_name}</h5>
-                            <p class="text-[10px] font-bold text-green-600 dark:text-orange-400 uppercase tracking-widest">${plc.company_name}</p>
-                            <p class="text-[10px] text-slate-500 dark:text-slate-400">Package: <strong>${plc.package}</strong> | Year: ${plc.year}</p>
-                        </div>
+        const subView = (state.deptSubViews && state.deptSubViews.placements) || 'cards';
+        const selectedYear = state.selectedAcademicYear || 'all';
+        const rawPlc = data.placements || [];
+        const plcList = selectedYear === 'all' ? rawPlc : rawPlc.filter(p => (p.academic_year || '2025-26') === selectedYear);
+        let plcContent = '';
+        
+        if (plcList.length === 0) {
+            plcContent = `<div class="py-12 text-center text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl">No placements recorded for ${selectedYear === 'all' ? 'this department' : 'AY ' + selectedYear}.</div>`;
+        } else if (subView === 'cards') {
+            plcContent = `
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                    ${plcList.map(plc => {
+                        const photoUrl = plc.photo || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80';
+                        return `
+                            <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-xl p-4 shadow-sm flex items-center gap-4">
+                                <div class="w-14 h-14 rounded-full overflow-hidden border border-slate-250 flex-shrink-0 bg-slate-100">
+                                    <img src="${photoUrl}" alt="${plc.student_name}" class="w-full h-full object-cover">
+                                </div>
+                                <div class="space-y-1">
+                                    <h5 class="text-xs font-bold text-slate-900 dark:text-white">${plc.student_name}</h5>
+                                    <p class="text-[10px] font-bold text-green-600 dark:text-orange-400 uppercase tracking-widest">${plc.company_name}</p>
+                                    <p class="text-[10px] text-slate-500 dark:text-slate-400">Package: <strong>${plc.package}</strong> | Year: ${plc.year} • <span class="font-semibold text-orange-500">AY ${plc.academic_year || '2025-26'}</span></p>
+                                </div>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            `;
+        } else {
+            // Table View
+            plcContent = `
+                <div class="bg-white dark:bg-dkte-darkCard rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-xs">
+                            <thead class="bg-slate-50 dark:bg-slate-900/60 text-slate-500 border-b border-slate-200 dark:border-slate-800 uppercase font-bold tracking-wider">
+                                <tr>
+                                    <th class="px-4 py-3.5 text-center w-12">Sr.</th>
+                                    <th class="px-4 py-3.5">Student Full Name</th>
+                                    <th class="px-4 py-3.5">Company / Employer</th>
+                                    <th class="px-4 py-3.5">Package (LPA)</th>
+                                    <th class="px-4 py-3.5 text-center w-28">Passing Year</th>
+                                    <th class="px-4 py-3.5 text-center w-28">Academic Year</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                                ${plcList.map((plc, idx) => `
+                                    <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
+                                        <td class="px-4 py-3.5 text-center font-bold text-slate-400">${idx + 1}</td>
+                                        <td class="px-4 py-3.5 font-bold text-slate-800 dark:text-slate-100">${plc.student_name}</td>
+                                        <td class="px-4 py-3.5 font-semibold text-emerald-600 dark:text-orange-400">${plc.company_name}</td>
+                                        <td class="px-4 py-3.5 font-bold text-slate-700 dark:text-slate-300">${plc.package || '-'}</td>
+                                        <td class="px-4 py-3.5 text-center text-slate-600 dark:text-slate-400">${plc.year || '-'}</td>
+                                        <td class="px-4 py-3.5 text-center font-bold text-slate-400">${plc.academic_year || '2025-26'}</td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
                     </div>
-                `;
-            }).join('');
+                </div>
+            `;
         }
 
         panels.innerHTML = `
             <div class="space-y-6 animate-fade-in">
-                <h3 class="text-md font-bold text-slate-900 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2">Student Placement Records</h3>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-6">
-                    ${plcHtml}
+                ${renderDeptTabHeader('placements', 'Student Placement Records', 'Campus placement achievers and corporate recruitment offers', 'briefcase', false)}
+                <div>${plcContent}</div>
+            </div>
+        `;
+        if (window.lucide) window.lucide.createIcons();
+    }
+
+    else if (state.activeDashboardTab === 'toppers') {
+        const rawToppers = data.toppers || [];
+        const selectedYear = state.selectedAcademicYear || 'all';
+        const toppersList = selectedYear === 'all' ? rawToppers : rawToppers.filter(t => (t.academic_year || '2025-26') === selectedYear);
+        const subView = (state.deptSubViews && state.deptSubViews.toppers) || 'cards';
+        let toppersContent = '';
+
+        if (toppersList.length === 0) {
+            toppersContent = `<div class="py-12 text-center text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl">No topper records published for ${selectedYear === 'all' ? 'this department' : 'AY ' + selectedYear}.</div>`;
+        } else if (subView === 'cards') {
+            // Group by class_year
+            const grouped = {};
+            toppersList.forEach(t => {
+                const grp = t.class_year || 'General';
+                if (!grouped[grp]) grouped[grp] = [];
+                grouped[grp].push(t);
+            });
+
+            toppersContent = Object.entries(grouped).map(([className, list]) => `
+                <div class="bg-white dark:bg-dkte-darkCard border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm mb-6">
+                    <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3 mb-4">
+                        <div class="flex items-center gap-2">
+                            <span class="p-1.5 bg-orange-100 text-orange-600 dark:bg-orange-900/30 dark:text-orange-400 rounded-lg"><i data-lucide="award" class="w-4 h-4"></i></span>
+                            <h4 class="text-sm font-black text-slate-900 dark:text-white uppercase tracking-wider">${className}</h4>
+                        </div>
+                        <span class="text-[10px] font-bold text-slate-400 uppercase tracking-widest">${list[0].exam_name || 'Board Exam'} (${list[0].academic_year || '2025-26'})</span>
+                    </div>
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        ${list.map(t => {
+                            let rankColor = 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400 border-amber-300';
+                            if (t.rank === 'II') rankColor = 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-300';
+                            if (t.rank === 'III') rankColor = 'bg-orange-100 text-orange-800 dark:bg-orange-950/40 dark:text-orange-300 border-orange-300';
+                            return `
+                                <div class="p-4 rounded-xl border border-slate-150 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 relative flex flex-col justify-between hover:border-orange-500/50 transition-all">
+                                    <div class="flex items-start justify-between mb-2">
+                                        <span class="px-2 py-0.5 rounded text-[10px] font-black border uppercase tracking-wider ${rankColor}">Rank ${t.rank || '-'}</span>
+                                        <span class="text-lg font-black text-blue-700 dark:text-orange-400">${t.percentage}</span>
+                                    </div>
+                                    <h5 class="text-xs font-bold text-slate-800 dark:text-slate-100 mt-2 line-clamp-2">${t.student_name}</h5>
+                                </div>
+                            `;
+                        }).join('')}
+                    </div>
+                </div>
+            `).join('');
+        } else {
+            // Table View
+            toppersContent = `
+                <div class="bg-white dark:bg-dkte-darkCard rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-xs">
+                            <thead class="bg-slate-50 dark:bg-slate-900/60 text-slate-500 border-b border-slate-200 dark:border-slate-800 uppercase font-bold tracking-wider">
+                                <tr>
+                                    <th class="px-4 py-3.5 text-center w-12">Sr.</th>
+                                    <th class="px-4 py-3.5 w-28">Class / Year</th>
+                                    <th class="px-4 py-3.5 text-center w-24">Rank</th>
+                                    <th class="px-4 py-3.5">Student Full Name</th>
+                                    <th class="px-4 py-3.5 text-center w-28">Score (%)</th>
+                                    <th class="px-4 py-3.5">Examination Name</th>
+                                    <th class="px-4 py-3.5 text-center w-28">Academic Year</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                                ${toppersList.map((t, idx) => `
+                                    <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
+                                        <td class="px-4 py-3.5 text-center font-bold text-slate-400">${idx + 1}</td>
+                                        <td class="px-4 py-3.5 font-bold text-slate-800 dark:text-slate-200">${t.class_year || '-'}</td>
+                                        <td class="px-4 py-3.5 text-center"><span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400">Rank ${t.rank || '-'}</span></td>
+                                        <td class="px-4 py-3.5 font-bold text-slate-900 dark:text-white">${t.student_name}</td>
+                                        <td class="px-4 py-3.5 text-center font-black text-blue-700 dark:text-orange-400">${t.percentage}</td>
+                                        <td class="px-4 py-3.5 text-slate-600 dark:text-slate-300">${t.exam_name || 'Board Exam'}</td>
+                                        <td class="px-4 py-3.5 text-center font-bold text-slate-400">${t.academic_year || '2025-26'}</td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+        }
+
+        panels.innerHTML = `
+            <div class="space-y-6 animate-fade-in">
+                ${renderDeptTabHeader('toppers', 'Academic Toppers & Rank Holders', 'Department board and semester examination rank achievers', 'award', false)}
+                <div>${toppersContent}</div>
+            </div>
+        `;
+        if (window.lucide) window.lucide.createIcons();
+    }
+
+    else if (state.activeDashboardTab === 'alumni_talks') {
+        const rawTalks = data.alumni_talks || [];
+        const selectedYear = state.selectedAcademicYear || 'all';
+        const talksList = selectedYear === 'all' ? rawTalks : rawTalks.filter(at => (at.academic_year || '2025-26') === selectedYear);
+        const subView = (state.deptSubViews && state.deptSubViews.alumni_talks) || 'cards';
+        let talksContent = '';
+
+        if (talksList.length === 0) {
+            talksContent = `<div class="py-12 text-center text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl">No alumni talks recorded for ${selectedYear === 'all' ? 'this department' : 'AY ' + selectedYear}.</div>`;
+        } else if (subView === 'cards') {
+            talksContent = `
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    ${talksList.map(at => `
+                        <div class="bg-white dark:bg-dkte-darkCard border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm hover:border-blue-500/50 transition-all space-y-3 relative overflow-hidden">
+                            <div class="flex justify-between items-start gap-4">
+                                <div class="flex items-center gap-3">
+                                    <div class="w-10 h-10 rounded-full bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold text-sm"><i data-lucide="user-check" class="w-5 h-5"></i></div>
+                                    <div>
+                                        <h4 class="text-sm font-bold text-slate-900 dark:text-white">${at.alumni_name}</h4>
+                                        <p class="text-[10px] text-slate-500 dark:text-slate-400">${at.designation_organization || 'Alumni'} ${at.passout_batch ? `• Batch of ${at.passout_batch}` : ''}</p>
+                                    </div>
+                                </div>
+                                <span class="px-2 py-0.5 rounded text-[9px] font-extrabold uppercase bg-orange-100 text-orange-700 dark:bg-orange-950/40 dark:text-orange-300">${at.academic_year || '2025-26'}</span>
+                            </div>
+                            <div class="pt-2">
+                                <p class="text-xs font-bold text-slate-800 dark:text-slate-200">"${at.topic}"</p>
+                                <p class="text-[10px] text-slate-400 mt-1">Target Audience: <strong>${at.target_audience || 'All Students'}</strong> • Coordinator: <strong>${at.name_of_coordinator || 'Faculty'}</strong></p>
+                            </div>
+                            <div class="flex justify-between items-center pt-2 border-t border-slate-100 dark:border-slate-800 text-[10px] text-slate-400 font-semibold">
+                                <span><i data-lucide="calendar" class="w-3 h-3 inline mr-1"></i>Date: ${at.date_of_talk || 'N/A'}</span>
+                                <span><i data-lucide="users" class="w-3 h-3 inline mr-1"></i>${at.number_of_students_attended} Attended</span>
+                            </div>
+                        </div>
+                    `).join('')}
+                </div>
+            `;
+        } else {
+            // Table View
+            talksContent = `
+                <div class="bg-white dark:bg-dkte-darkCard rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-xs">
+                            <thead class="bg-slate-50 dark:bg-slate-900/60 text-slate-500 border-b border-slate-200 dark:border-slate-800 uppercase font-bold tracking-wider">
+                                <tr>
+                                    <th class="px-4 py-3.5 text-center w-12">Sr.</th>
+                                    <th class="px-4 py-3.5">Alumni Speaker</th>
+                                    <th class="px-4 py-3.5">Designation & Org</th>
+                                    <th class="px-4 py-3.5 text-center w-24">Batch</th>
+                                    <th class="px-4 py-3.5">Topic / Session Title</th>
+                                    <th class="px-4 py-3.5 text-center w-28">Date</th>
+                                    <th class="px-4 py-3.5">Target Audience</th>
+                                    <th class="px-4 py-3.5 text-center w-24">Attended</th>
+                                    <th class="px-4 py-3.5">Coordinator</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                                ${talksList.map((at, idx) => `
+                                    <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
+                                        <td class="px-4 py-3.5 text-center font-bold text-slate-400">${idx + 1}</td>
+                                        <td class="px-4 py-3.5 font-bold text-slate-800 dark:text-slate-100">${at.alumni_name}</td>
+                                        <td class="px-4 py-3.5 text-slate-600 dark:text-slate-300 font-medium">${at.designation_organization || 'Alumni'}</td>
+                                        <td class="px-4 py-3.5 text-center text-slate-500 font-mono text-[11px]">${at.passout_batch || '-'}</td>
+                                        <td class="px-4 py-3.5 font-semibold text-slate-800 dark:text-slate-200">"${at.topic}"</td>
+                                        <td class="px-4 py-3.5 text-center text-slate-500 font-mono text-[11px]">${at.date_of_talk || 'N/A'}</td>
+                                        <td class="px-4 py-3.5 text-slate-600 dark:text-slate-400">${at.target_audience || 'All Students'}</td>
+                                        <td class="px-4 py-3.5 text-center font-bold text-emerald-600 dark:text-emerald-400">${at.number_of_students_attended}</td>
+                                        <td class="px-4 py-3.5 text-slate-600 dark:text-slate-300">${at.name_of_coordinator || 'Faculty'}</td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+        }
+
+        panels.innerHTML = `
+            <div class="space-y-6 animate-fade-in">
+                ${renderDeptTabHeader('alumni_talks', 'Alumni Interaction & Expert Talks', 'Inspiring career mentorship, leadership insights, and technology sessions by alumni', 'user-check', false)}
+                <div>${talksContent}</div>
+            </div>
+        `;
+        if (window.lucide) window.lucide.createIcons();
+    }
+
+    else if (state.activeDashboardTab === 'mous') {
+        const rawMous = data.mous || [];
+        const selectedYear = state.selectedAcademicYear || 'all';
+        const mousList = selectedYear === 'all' ? rawMous : rawMous.filter(m => (m.academic_year || '2025-26') === selectedYear);
+        const subView = (state.deptSubViews && state.deptSubViews.mous) || 'cards';
+        let mousContent = '';
+
+        if (mousList.length === 0) {
+            mousContent = `<div class="py-12 text-center text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl">No MOUs listed for ${selectedYear === 'all' ? 'this department' : 'AY ' + selectedYear}.</div>`;
+        } else if (subView === 'cards') {
+            mousContent = `
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    ${mousList.map(m => `
+                        <div class="bg-white dark:bg-dkte-darkCard border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm hover:border-emerald-500/50 transition-all space-y-3">
+                            <div class="flex justify-between items-start gap-4">
+                                <div class="flex items-center gap-3">
+                                    <div class="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center"><i data-lucide="handshake" class="w-5 h-5"></i></div>
+                                    <div>
+                                        <h4 class="text-sm font-bold text-slate-900 dark:text-white">${m.company_name}</h4>
+                                        <p class="text-[10px] text-slate-400 font-semibold">Validity: <strong class="text-slate-700 dark:text-slate-300">${m.validity_duration || 'Active'}</strong></p>
+                                    </div>
+                                </div>
+                                <span class="px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">Active MOU</span>
+                            </div>
+                            <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${m.objective_scope || 'Student training, live projects and internships.'}</p>
+                            <div class="flex justify-between items-center pt-2 border-t border-slate-100 dark:border-slate-800 text-[10px] text-slate-400 font-semibold">
+                                <span><i data-lucide="calendar" class="w-3 h-3 inline mr-1"></i>Established: ${m.start_date || 'N/A'}</span>
+                                <span>Academic Year: ${m.academic_year || '2025-26'}</span>
+                            </div>
+                        </div>
+                    `).join('')}
+                </div>
+            `;
+        } else {
+            // Table View
+            mousContent = `
+                <div class="bg-white dark:bg-dkte-darkCard rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-xs">
+                            <thead class="bg-slate-50 dark:bg-slate-900/60 text-slate-500 border-b border-slate-200 dark:border-slate-800 uppercase font-bold tracking-wider">
+                                <tr>
+                                    <th class="px-4 py-3.5 text-center w-12">Sr.</th>
+                                    <th class="px-4 py-3.5">Company / Industry Partner</th>
+                                    <th class="px-4 py-3.5">Validity Duration</th>
+                                    <th class="px-4 py-3.5 text-center w-28">Start Date</th>
+                                    <th class="px-4 py-3.5 text-center w-28">End Date</th>
+                                    <th class="px-4 py-3.5">Scope & Objective</th>
+                                    <th class="px-4 py-3.5 text-center w-28">Academic Year</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                                ${mousList.map((m, idx) => `
+                                    <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
+                                        <td class="px-4 py-3.5 text-center font-bold text-slate-400">${idx + 1}</td>
+                                        <td class="px-4 py-3.5 font-bold text-slate-800 dark:text-slate-100">${m.company_name}</td>
+                                        <td class="px-4 py-3.5 font-semibold text-emerald-600 dark:text-emerald-400">${m.validity_duration || 'Active'}</td>
+                                        <td class="px-4 py-3.5 text-center text-slate-500 font-mono text-[11px]">${m.start_date || 'N/A'}</td>
+                                        <td class="px-4 py-3.5 text-center text-slate-500 font-mono text-[11px]">${m.end_date || 'N/A'}</td>
+                                        <td class="px-4 py-3.5 text-slate-600 dark:text-slate-300">${m.objective_scope || 'Student training, live projects and internships.'}</td>
+                                        <td class="px-4 py-3.5 text-center font-bold text-slate-400">${m.academic_year || '2025-26'}</td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+        }
+
+        panels.innerHTML = `
+            <div class="space-y-6 animate-fade-in">
+                ${renderDeptTabHeader('mous', 'Industry Collaborations & MOUs', 'Institutional partnerships for student internships, training, and curriculum synergy', 'handshake', false)}
+                <div>${mousContent}</div>
+            </div>
+        `;
+        if (window.lucide) window.lucide.createIcons();
+    }
+
+    else if (state.activeDashboardTab === 'students') {
+        panels.innerHTML = `
+            <div class="space-y-6 animate-fade-in">
+                <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white dark:bg-dkte-darkCard p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+                    <div>
+                        <h3 class="text-md font-bold text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-2">
+                            <i data-lucide="graduation-cap" class="w-5 h-5 text-blue-600 dark:text-orange-400"></i>
+                            Students Roll Call
+                        </h3>
+                        <p class="text-xs text-slate-500 mt-1">Official enrolled students list and academic roll call</p>
+                    </div>
+                    <div class="flex items-center gap-3 w-full sm:w-auto flex-wrap">
+                        <select id="public-class-select" onchange="loadPublicStudents()" class="px-4 py-2 border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-300 focus:ring-2 focus:ring-blue-500">
+                            <option value="FY">First Year (FY)</option>
+                            <option value="SY" selected>Second Year (SY)</option>
+                            <option value="TY">Third Year (TY)</option>
+                        </select>
+                        <div class="relative flex-1 sm:w-56">
+                            <i data-lucide="search" class="w-4 h-4 absolute left-3 top-2.5 text-slate-400"></i>
+                            <input type="text" id="public-student-search" oninput="filterPublicStudents()" placeholder="Search enrollment no, roll, name..." class="w-full pl-9 pr-3 py-2 text-xs border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 rounded-xl text-slate-800 dark:text-white focus:ring-2 focus:ring-blue-500">
+                        </div>
+                        <button onclick="exportDeptTabCSV('students')" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm shadow-emerald-600/20 transition-all hover:scale-[1.02] active:scale-[0.98] whitespace-nowrap" title="Export this class roll call to CSV">
+                            <i data-lucide="download" class="w-3.5 h-3.5"></i> Export CSV
+                        </button>
+                    </div>
+                </div>
+
+                <div class="bg-white dark:bg-dkte-darkCard rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-xs">
+                            <thead class="bg-slate-50 dark:bg-slate-900/60 text-slate-500 border-b border-slate-200 dark:border-slate-800 uppercase font-bold tracking-wider">
+                                <tr>
+                                    <th class="px-6 py-3.5 w-44">Enrollment No</th>
+                                    <th class="px-6 py-3.5 text-center w-24">Roll No</th>
+                                    <th class="px-6 py-3.5">Student Full Name</th>
+                                </tr>
+                            </thead>
+                            <tbody id="public-student-list" class="divide-y divide-slate-100 dark:divide-slate-800">
+                                <tr><td colspan="3" class="px-6 py-8 text-center text-slate-500">Loading students...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
             </div>
         `;
+        if (window.lucide) window.lucide.createIcons();
+        loadPublicStudents();
     }
 
     else if (state.activeDashboardTab === 'notices') {
@@ -1062,7 +1936,9 @@ function renderDeptDashboardPanel() {
                     <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-xl p-5 shadow-sm space-y-2">
                         <div class="flex items-center justify-between">
                             <h4 class="text-xs font-bold text-slate-900 dark:text-white">${no.title}</h4>
-                            <span class="text-[10px] text-slate-400 font-semibold">${dateStr}</span>
+                            <div class="flex items-center gap-2">
+                                <span class="text-[10px] text-slate-400 font-semibold">${dateStr}</span>
+                            </div>
                         </div>
                         <p class="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">${no.content}</p>
                         ${fileBtn}
@@ -1079,6 +1955,7 @@ function renderDeptDashboardPanel() {
                 </div>
             </div>
         `;
+        if (window.lucide) window.lucide.createIcons();
     }
 
     else if (state.activeDashboardTab === 'downloads') {
@@ -1159,6 +2036,7 @@ function renderAdminSidebar() {
     if (!nav) return;
 
     let tabs = [
+        { id: 'overview', label: 'Dashboard Home', icon: 'home' },
         { id: 'analytics', label: 'Analytics Dashboard', icon: 'bar-chart-3' },
         { id: 'departments', label: 'Manage Departments', icon: 'building' },
         { id: 'all-faculty', label: 'College Faculty Directory', icon: 'graduation-cap' },
@@ -1210,7 +2088,50 @@ async function renderAdminDashboardPanel() {
         
         const stats = await response.json();
 
-        if (state.activeAdminTab === 'analytics') {
+        if (state.activeAdminTab === 'overview') {
+            const roleName = state.currentUser.role === 'MAIN_ADMIN' ? 'Super Admin' : (state.currentUser.role === 'PRINCIPAL' ? 'Principal' : 'Office Dean');
+            const bgStyle = `background: linear-gradient(135deg, rgba(15,23,42,0.85) 0%, rgba(30,58,138,0.85) 100%), url('https://images.unsplash.com/photo-1562774053-701939374585?q=80&w=2086&auto=format&fit=crop') center/cover;`;
+            
+            container.innerHTML = `
+                <div class="relative w-full min-h-[75vh] h-full rounded-2xl shadow-2xl flex flex-col justify-center items-center text-center p-10 animate-fade-in text-white border border-slate-700/50" style="${bgStyle}">
+                    <div class="absolute inset-0 overflow-hidden pointer-events-none rounded-2xl opacity-20">
+                        <div class="text-[10px] text-blue-200 font-mono whitespace-pre absolute top-4 left-4 opacity-50">
+[PORTAL] Central Hub Online
+[AUTH] ${roleName} Authenticated
+                        </div>
+                    </div>
+                    <div class="z-10 relative">
+                        <span class="px-3 py-1 text-[10px] font-black uppercase tracking-widest text-blue-400 bg-blue-500/10 border border-blue-500/30 rounded-md mb-4 inline-block shadow-lg">
+                            Institutional Authority
+                        </span>
+                        <h2 class="text-4xl md:text-5xl font-black tracking-tight mb-4 drop-shadow-lg leading-tight">
+                            Welcome, <span class="text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-blue-400">${roleName}</span>!
+                        </h2>
+                        <p class="text-base text-slate-200 max-w-2xl mx-auto leading-relaxed drop-shadow-md">
+                            Monitor college-wide analytics, oversee departmental activities, and manage the central infrastructure from this administrative portal.
+                        </p>
+                        
+                        <div class="mt-10 flex justify-center gap-6">
+                            <div class="bg-white/10 backdrop-blur-md border border-white/20 px-6 py-4 rounded-2xl flex items-center gap-4 shadow-xl">
+                                <div class="bg-blue-500/30 p-3 rounded-full text-blue-300"><i data-lucide="shield-check" class="w-6 h-6"></i></div>
+                                <div class="text-left">
+                                    <div class="text-2xl font-black">${stats.departments.length || 0}</div>
+                                    <div class="text-[10px] text-slate-300 uppercase tracking-wider">Active Depts</div>
+                                </div>
+                            </div>
+                            <div class="bg-white/10 backdrop-blur-md border border-white/20 px-6 py-4 rounded-2xl flex items-center gap-4 shadow-xl">
+                                <div class="bg-blue-500/30 p-3 rounded-full text-blue-300"><i data-lucide="users" class="w-6 h-6"></i></div>
+                                <div class="text-left">
+                                    <div class="text-2xl font-black">${stats.total_faculty_count || 0}</div>
+                                    <div class="text-[10px] text-slate-300 uppercase tracking-wider">Total Faculty</div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+            if (window.lucide) window.lucide.createIcons();
+        } else if (state.activeAdminTab === 'analytics') {
             container.innerHTML = `
                 <div class="space-y-8 animate-fade-in">
                     <!-- Widget Stats Cards -->
@@ -1572,11 +2493,11 @@ function loadStaffDashboard() {
     renderStaffSidebar();
     
     if (state.currentUser.role === 'EDITOR' || (state.currentUser.role === 'MAIN_ADMIN' && state.adminEditingDepartment)) {
-        switchStaffTab('expert_lecture');
+        switchStaffTab('overview');
     } else if (state.currentUser.role === 'HOD') {
-        switchStaffTab('hod_pending');
+        switchStaffTab('overview');
     } else {
-        switchStaffTab('faculty_view');
+        switchStaffTab('overview');
     }
 }
 
@@ -1588,7 +2509,11 @@ function renderStaffSidebar() {
     
     if (state.currentUser.role === 'EDITOR' || (state.currentUser.role === 'MAIN_ADMIN' && state.adminEditingDepartment)) {
         tabs = [
+            { id: 'overview', label: 'Dashboard Home', icon: 'home' },
             { id: 'expert_lecture', label: 'Expert Lecture', icon: 'mic' },
+            { id: 'alumni_talk', label: 'Alumni Talks', icon: 'user-check' },
+            { id: 'academic_topper', label: 'Academic Toppers', icon: 'medal' },
+            { id: 'mous', label: 'MOUs & Industry', icon: 'handshake' },
             { id: 'extracurricular', label: 'Extracurricular Activities', icon: 'award' },
             { id: 'cocurricular', label: 'Co-curricular Activities', icon: 'star' },
             { id: 'industrial_visit', label: 'Industrial Visit', icon: 'briefcase' },
@@ -1600,10 +2525,20 @@ function renderStaffSidebar() {
         ];
     } else if (state.currentUser.role === 'HOD') {
         tabs = [
+            { id: 'overview', label: 'Dashboard Home', icon: 'home' },
             { id: 'hod_pending', label: 'Pending Approvals', icon: 'check-square' },
             { id: 'hod_approved', label: 'Approved Data', icon: 'database' },
+            { id: 'expert_lecture', label: 'Expert Lecture', icon: 'mic' },
+            { id: 'alumni_talk', label: 'Alumni Talks', icon: 'user-check' },
+            { id: 'academic_topper', label: 'Academic Toppers', icon: 'medal' },
+            { id: 'mous', label: 'MOUs & Industry', icon: 'handshake' },
+            { id: 'extracurricular', label: 'Extracurricular Activities', icon: 'award' },
+            { id: 'cocurricular', label: 'Co-curricular Activities', icon: 'star' },
+            { id: 'industrial_visit', label: 'Industrial Visit', icon: 'briefcase' },
+            { id: 'roll_call', label: 'Roll Call / Student Info', icon: 'users' },
             { id: 'details', label: 'Department Details', icon: 'info' },
-            { id: 'faculty', label: 'Faculty Members', icon: 'users' }
+            { id: 'faculty', label: 'Faculty Members', icon: 'users' },
+            { id: 'placements', label: 'Placements', icon: 'award' }
         ];
     } else {
         tabs = [
@@ -1633,9 +2568,119 @@ function switchStaffTab(tabId) {
     renderStaffDashboardPanel();
 }
 
+// Helper: Program Outcome (PO / PSO) Selection & Input Component (Dedicated for CSE)
+function renderPOInputHtml(fieldName, labelText, isCSE, defaultValue = '') {
+    if (!isCSE) {
+        return `
+            <div>
+                <label class="block text-xs font-bold mb-1">${labelText}</label>
+                <input type="text" name="${fieldName}" value="${defaultValue}" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700" placeholder="e.g. PO1, PO2">
+            </div>
+        `;
+    }
+
+    const selectId = `po-select-${fieldName}-${Math.random().toString(36).substr(2, 4)}`;
+    const inputId = `po-input-${fieldName}`;
+
+    return `
+        <div>
+            <label class="block text-xs font-bold mb-1 flex items-center justify-between">
+                <span>${labelText}</span>
+                <span class="text-[10px] text-orange-600 dark:text-orange-400 font-extrabold bg-orange-100 dark:bg-orange-950/60 px-2 py-0.5 rounded border border-orange-200 dark:border-orange-800/40">CSE PO / PSO List</span>
+            </label>
+            <div class="space-y-1.5">
+                <select id="${selectId}" onchange="const inp = document.getElementById('${inputId}'); if(this.value){ inp.value = this.value; }" class="w-full px-3 py-2 border border-orange-300 dark:border-orange-700 rounded-lg dark:bg-slate-900 dark:text-orange-200 text-xs font-bold bg-orange-50/70 dark:bg-slate-900 focus:ring-2 focus:ring-orange-500 outline-none cursor-pointer">
+                    <option value="">📌 Select PO / PSO Mapping (इथून निवडा)</option>
+                    <optgroup label="Official College Register Combinations (as in Document Images)">
+                        <option value="PO1, PO2">PO1, PO2</option>
+                        <option value="PO1, PO3">PO1, PO3</option>
+                        <option value="PO1, PO5">PO1, PO5</option>
+                        <option value="PO1, PO7">PO1, PO7</option>
+                        <option value="PO1, PO2, PO5">PO1, PO2, PO5</option>
+                        <option value="PO1, PO3, PO5">PO1, PO3, PO5</option>
+                        <option value="PO1, PO4, PO7">PO1, PO4, PO7</option>
+                        <option value="PO1, PO2, PO3, PO4, PO5, PO6, PO7">PO1, PO2, PO3, PO4, PO5, PO6, PO7</option>
+                    </optgroup>
+                    <optgroup label="Individual PO / PSO (MSBTE)">
+                        <option value="PO1">PO1 - Basic and Discipline Specific Knowledge</option>
+                        <option value="PO2">PO2 - Problem Analysis</option>
+                        <option value="PO3">PO3 - Design / Development of Solutions</option>
+                        <option value="PO4">PO4 - Engineering Tools, Experimentation and Testing</option>
+                        <option value="PO5">PO5 - Engineering Practices for Society & Environment</option>
+                        <option value="PO6">PO6 - Project Management</option>
+                        <option value="PO7">PO7 - Life-long Learning</option>
+                        <option value="PSO1">PSO1 - Computer Hardware, Networking & Cloud</option>
+                        <option value="PSO2">PSO2 - Software Development & Web Technologies</option>
+                    </optgroup>
+                </select>
+                <div class="relative">
+                    <input type="text" id="${inputId}" name="${fieldName}" value="${defaultValue}" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-white" placeholder="Selected PO will appear here or type custom PO...">
+                </div>
+                <p class="text-[10px] text-slate-400">💡 वरील ड्रॉपडाउनमधून निवडा किंवा हवे असल्यास स्वतः टाईप करा (Type & Select दोन्ही उपलब्ध).</p>
+            </div>
+        </div>
+    `;
+}
+
+// Helper: Faculty Coordinator Dropdown + Type Input Component (Dynamically populated from added faculties)
+function renderCoordinatorInputHtml(isCSE, data, defaultValue = '') {
+    if (!isCSE) {
+        return `<input type="text" name="name_of_coordinator" value="${defaultValue}" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700">`;
+    }
+
+    // Dynamic list strictly from database / current department state (no extra hardcoded names)
+    let facultiesList = [];
+    if (data && Array.isArray(data.faculties) && data.faculties.length > 0) {
+        facultiesList = data.faculties;
+    } else if (state.selectedDepartmentData && Array.isArray(state.selectedDepartmentData.faculties) && state.selectedDepartmentData.faculties.length > 0) {
+        facultiesList = state.selectedDepartmentData.faculties;
+    }
+
+    const deptFaculties = facultiesList.map(f => {
+        const rawName = (f.name || '').trim();
+        const hodTag = f.is_hod ? ' (HOD)' : '';
+        return {
+            val: rawName,
+            display: `${rawName}${hodTag}`
+        };
+    }).filter(f => f.val);
+
+    const selectId = `coord-select-${Math.random().toString(36).substr(2, 4)}`;
+    const inputId = `coord-input-${Math.random().toString(36).substr(2, 4)}`;
+
+    let optionsHtml = '';
+    if (deptFaculties.length > 0) {
+        optionsHtml = deptFaculties.map(f => `<option value="${f.val}">${f.display}</option>`).join('');
+    } else {
+        optionsHtml = `<option value="" disabled>⚠️ No faculties added yet (Please add in Faculty tab)</option>`;
+    }
+
+    return `
+        <div class="space-y-1.5">
+            <select id="${selectId}" onchange="const inp = document.getElementById('${inputId}'); if(this.value){ inp.value = this.value; }" class="w-full px-3 py-2 border border-blue-300 dark:border-blue-700 rounded-lg dark:bg-slate-900 dark:text-blue-200 text-xs font-bold bg-blue-50/70 dark:bg-slate-900 focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer">
+                <option value="">👤 Select Faculty Coordinator (इथून फॅकल्टी निवडा)</option>
+                ${optionsHtml}
+            </select>
+            <div class="relative">
+                <input type="text" id="${inputId}" name="name_of_coordinator" value="${defaultValue}" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-white" placeholder="Selected faculty appears here or type manually...">
+            </div>
+            <p class="text-[10px] text-slate-400">💡 वरील ड्रॉपडाउनमधून फॅकल्टी निवडा किंवा खाली नाव टाईप करा (Type & Select दोन्ही उपलब्ध).</p>
+        </div>
+    `;
+}
+
 async function renderStaffDashboardPanel() {
     const container = document.getElementById('staff-dashboard-content');
     if (!container) return;
+    
+    // Dynamic styling for full-page overview
+    if (state.activeStaffTab === 'overview') {
+        container.classList.remove('p-6', 'md:p-10', 'max-w-5xl', 'mx-auto');
+        container.classList.add('p-0', 'max-w-none');
+    } else {
+        container.classList.add('p-6', 'md:p-10', 'max-w-5xl', 'mx-auto');
+        container.classList.remove('p-0', 'max-w-none');
+    }
     
     let adminBanner = '';
     if (state.currentUser.role === 'MAIN_ADMIN' && state.adminEditingDepartment) {
@@ -1650,25 +2695,133 @@ async function renderStaffDashboardPanel() {
         </div>`;
     }
 
-
-    const deptCode = state.currentUser.department_code;
+    const deptCode = state.currentUser ? state.currentUser.department_code : '';
     const deptId = getActiveDepartmentId();
+    const activeDeptCode = (state.adminEditingDepartment 
+        ? (state.departments && state.departments.find(d => d.id === state.adminEditingDepartment)?.code)
+        : (state.selectedDepartment ? state.selectedDepartment.code : deptCode)) || deptCode || 'CSE';
+    const isCSE = (activeDeptCode === 'CSE');
 
-    // Load fresh data for old tabs
+    // Load fresh data for tabs
     let data = null;
     let dept = null;
-    if (['details', 'faculty', 'labs', 'placements', 'events', 'notices', 'newsletters', 'downloads', 'contacts'].includes(state.activeStaffTab)) {
-        const response = await fetch(`/api/departments/${deptCode}/`);
-        if (!response.ok) {
-            container.innerHTML = `<div class="p-4 text-center text-red-500 font-semibold">Failed to fetch department control parameters.</div>`;
-            return;
+    if (['details', 'faculty', 'labs', 'placements', 'events', 'notices', 'newsletters', 'downloads', 'contacts', 'expert_lecture', 'industrial_visit', 'alumni_talk', 'academic_topper', 'mous', 'cocurricular', 'extracurricular', 'roll_call'].includes(state.activeStaffTab)) {
+        try {
+            const response = await fetch(`/api/departments/${activeDeptCode}/`);
+            if (response.ok) {
+                data = await response.json();
+                dept = data.department;
+            }
+        } catch(e) {
+            console.error(e);
         }
-        data = await response.json();
-        dept = data.department;
     }
 
+    // Dynamic Coordinator Input (For CSE Department with both Select and Type capability)
+    let coordinatorInputHtml = renderCoordinatorInputHtml(isCSE, data);
 
-    if (state.activeStaffTab === 'expert_lecture') {
+    if (state.activeStaffTab === 'overview') {
+        // Attractive Computer Theme Home Page
+        let bgStyle = 'background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);';
+        let decorationHtml = '';
+        
+        if (deptCode === 'CSE' || deptCode === 'AIML') {
+            bgStyle = `background: linear-gradient(135deg, rgba(15,23,42,0.95) 0%, rgba(30,41,59,0.95) 100%), url('https://images.unsplash.com/photo-1555066931-4365d14bab8c?q=80&w=2070&auto=format&fit=crop') center/cover;`;
+            decorationHtml = `
+                <div class="absolute inset-0 overflow-hidden pointer-events-none rounded-2xl opacity-20">
+                    <div class="text-[8px] text-green-500 font-mono whitespace-pre absolute top-4 left-4 opacity-50">
+const init = async () => {
+  await system.boot();
+  console.log("Welcome HOD");
+};
+                    </div>
+                </div>
+            `;
+        } else if (deptCode === 'ENTC') {
+            bgStyle = `background: linear-gradient(135deg, rgba(6,78,59,0.95) 0%, rgba(2,44,34,0.95) 100%), url('https://images.unsplash.com/photo-1518770660439-4636190af475?q=80&w=2070&auto=format&fit=crop') center/cover;`;
+            decorationHtml = `
+                <div class="absolute inset-0 overflow-hidden pointer-events-none rounded-2xl opacity-20">
+                    <div class="text-[10px] text-emerald-400 font-mono whitespace-pre absolute top-4 left-4 opacity-50">
+[SYS] Initializing Telecom Protocols...
+[OK]  Bandwidth Allocation: Max
+[OK]  Hardware Connected
+                    </div>
+                </div>
+            `;
+        } else if (deptCode === 'MECH') {
+            bgStyle = `background: linear-gradient(135deg, rgba(23,23,23,0.95) 0%, rgba(67,20,7,0.95) 100%), url('https://images.unsplash.com/photo-1581091226825-a6a2a5aee158?q=80&w=2070&auto=format&fit=crop') center/cover;`;
+            decorationHtml = `
+                <div class="absolute inset-0 overflow-hidden pointer-events-none rounded-2xl opacity-20">
+                    <div class="text-[10px] text-orange-500 font-mono whitespace-pre absolute top-4 left-4 opacity-50">
+[SYS] Activating Machinery Systems...
+[OK]  Engine Diagnostics: Nominal
+[OK]  Hydraulics: Stable
+                    </div>
+                </div>
+            `;
+        } else if (deptCode === 'MECHATRONICS') {
+            bgStyle = `background: linear-gradient(135deg, rgba(15,23,42,0.95) 0%, rgba(139,92,246,0.2) 100%), url('https://images.unsplash.com/photo-1485827404703-89b55fcc595e?q=80&w=2070&auto=format&fit=crop') center/cover;`;
+            decorationHtml = `
+                <div class="absolute inset-0 overflow-hidden pointer-events-none rounded-2xl opacity-20">
+                    <div class="text-[10px] text-purple-400 font-mono whitespace-pre absolute top-4 left-4 opacity-50">
+[SYS] Initializing Robotics AI...
+[OK]  Sensors Calibrated
+[OK]  Automation Sequence: Active
+                    </div>
+                </div>
+            `;
+        } else if (deptCode === 'CIVIL') {
+            bgStyle = `background: linear-gradient(135deg, rgba(15,23,42,0.95) 0%, rgba(14,116,144,0.95) 100%), url('https://images.unsplash.com/photo-1541888086225-f67355152fa2?q=80&w=2070&auto=format&fit=crop') center/cover;`;
+            decorationHtml = `
+                <div class="absolute inset-0 overflow-hidden pointer-events-none rounded-2xl opacity-20">
+                    <div class="text-[10px] text-cyan-400 font-mono whitespace-pre absolute top-4 left-4 opacity-50">
+[SYS] Loading Structural Blueprints...
+[OK]  Material Strength: Certified
+[OK]  Load Distribution: Optimal
+                    </div>
+                </div>
+            `;
+        } else if (deptCode === 'EE') {
+            bgStyle = `background: linear-gradient(135deg, rgba(23,37,84,0.95) 0%, rgba(88,28,135,0.95) 100%), url('https://images.unsplash.com/photo-1473341304170-971dccb5ac1e?q=80&w=2070&auto=format&fit=crop') center/cover;`;
+            decorationHtml = `
+                <div class="absolute inset-0 overflow-hidden pointer-events-none rounded-2xl opacity-20">
+                    <div class="text-[10px] text-yellow-400 font-mono whitespace-pre absolute top-4 left-4 opacity-50">
+[SYS] Power Grid Connecting...
+[OK]  Voltage Output: High
+[OK]  Energy Flow: Regulated
+                    </div>
+                </div>
+            `;
+        }
+
+        container.innerHTML = `
+            <div class="relative w-full min-h-[75vh] h-full rounded-2xl shadow-2xl flex flex-col justify-center items-center text-center p-10 animate-fade-in text-white border border-slate-700/50" style="${bgStyle}">
+                ${decorationHtml}
+                <div class="z-10 relative">
+                    <span class="px-3 py-1 text-[10px] font-black uppercase tracking-widest text-orange-400 bg-orange-500/10 border border-orange-500/30 rounded-md mb-4 inline-block">
+                        ${deptCode} ${state.currentUser.role === 'HOD' ? 'Head of Department' : 'Data Editor'}
+                    </span>
+                    <h2 class="text-4xl md:text-5xl font-black tracking-tight mb-4 drop-shadow-lg">
+                        Welcome back, <span class="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-emerald-400">${state.currentUser.name || state.currentUser.username}</span>!
+                    </h2>
+                    <p class="text-sm text-slate-300 max-w-xl mx-auto leading-relaxed">
+                        Manage your department records, faculty profiles, placements, and student roll calls efficiently. Select an option from the sidebar to get started.
+                    </p>
+                    
+                    <div class="mt-8 flex justify-center gap-4">
+                        <div class="bg-white/10 backdrop-blur-sm border border-white/20 px-6 py-4 rounded-2xl flex items-center gap-4">
+                            <div class="bg-blue-500/20 p-3 rounded-full text-blue-400"><i data-lucide="bar-chart-2" class="w-6 h-6"></i></div>
+                            <div class="text-left">
+                                <div class="text-2xl font-black">Ready</div>
+                                <div class="text-[10px] text-slate-400 uppercase tracking-wider">System Status</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+        if (window.lucide) window.lucide.createIcons();
+    } else if (state.activeStaffTab === 'expert_lecture') {
         container.innerHTML = `
             <div class="space-y-6">
                 <!-- Single Form Entry -->
@@ -1677,13 +2830,27 @@ async function renderStaffDashboardPanel() {
                     <p class="text-xs text-slate-500 mb-6">Submit a new expert lecture record. It will be sent to the HOD for approval.</p>
                     <form id="expert-lecture-form" onsubmit="submitExpertLecture(event)" class="space-y-4">
                           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                              <div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Name, Designation, Organisation of Expert Along with Contact Details & Email ID</label><textarea name="name_of_expert" rows="2" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></textarea></div>
+                              <div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Name of Expert</label><input type="text" name="expert_name" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+<div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Designation</label><input type="text" name="expert_designation" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+<div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Organisation</label><input type="text" name="expert_organization" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+<div class="md:col-span-1"><label class="block text-xs font-bold mb-1">Contact Details</label><input type="text" name="expert_contact" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+<div class="md:col-span-1"><label class="block text-xs font-bold mb-1">Email ID</label><input type="email" name="expert_email" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
                               <div><label class="block text-xs font-bold mb-1">Date of Expert Lecture</label><input type="date" name="date_of_lecture" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
                               <div><label class="block text-xs font-bold mb-1">Topic</label><input type="text" name="topic" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
                               <div><label class="block text-xs font-bold mb-1">Year / Semester</label><input type="text" name="year_semester" required placeholder="e.g. SY / Sem 3" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
                               <div><label class="block text-xs font-bold mb-1">No. of Students Attended</label><input type="number" name="number_of_students_attended" required min="1" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
-                              <div><label class="block text-xs font-bold mb-1">Name of Coordinator</label><input type="text" name="name_of_coordinator" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
-                              <div><label class="block text-xs font-bold mb-1">Relevance to PO's & PSO (only nos.)</label><input type="text" name="relevance_po_pso" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700" placeholder="e.g. PO1, PO2"></div>
+                              <div><label class="block text-xs font-bold mb-1">Name of Coordinator</label>${coordinatorInputHtml}</div>
+                              ${renderPOInputHtml('relevance_po_pso', "Relevance to PO's & PSO (only nos.)", isCSE)}
+                              <div>
+                                  <label class="block text-xs font-bold mb-1">Academic Year</label>
+                                  <select name="academic_year" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700">
+                                      ${getAcademicYearOptionsHtml('2025-26')}
+                                  </select>
+                              </div>
+                              <div class="md:col-span-2">
+                                  <label class="block text-xs font-bold mb-1">📸 Event / Lecture Photo (इव्हेंटचा फोटो - पर्यायी)</label>
+                                  <input type="file" name="photo" accept="image/*" class="w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-orange-50 file:text-orange-700 hover:file:bg-orange-100 dark:file:bg-slate-800 dark:file:text-slate-300">
+                              </div>
                           </div>
                           <button type="submit" id="el-submit-btn" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg text-sm font-bold transition-colors mt-2">Submit to HOD</button>
                       </form>
@@ -1703,6 +2870,132 @@ async function renderStaffDashboardPanel() {
                 </div>
             </div>
         `;
+    } else if (state.activeStaffTab === 'alumni_talk') {
+        container.innerHTML = `
+            <div class="space-y-6 animate-fade-in">
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Add Alumni Talk Session</h3>
+                    <p class="text-xs text-slate-500 mb-6">Record a guest lecture or career guidance talk conducted by department alumni.</p>
+                    <form onsubmit="submitAlumniTalk(event)" class="space-y-4">
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div><label class="block text-xs font-bold mb-1">Name of Alumni</label><input type="text" name="alumni_name" required placeholder="e.g. Mr. Aditya Bora" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Passout Batch / Year</label><input type="text" name="passout_batch" placeholder="e.g. 2020" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Designation & Current Organization</label><input type="text" name="designation_organization" placeholder="e.g. Senior Software Engineer at TechCorp" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Date of Talk</label><input type="date" name="date_of_talk" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Topic</label><input type="text" name="topic" required placeholder="e.g. Modern Cloud Computing & DevOps" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Target Audience</label><input type="text" name="target_audience" placeholder="e.g. Third Year / Second Year" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">No. of Students Attended</label><input type="number" name="number_of_students_attended" required min="1" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Name of Coordinator</label>${coordinatorInputHtml}</div>
+                            <div>
+                                <label class="block text-xs font-bold mb-1">Academic Year</label>
+                                <select name="academic_year" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700">
+                                    ${getAcademicYearOptionsHtml('2025-26')}
+                                </select>
+                            </div>
+                            <div class="md:col-span-2">
+                                <label class="block text-xs font-bold mb-1">📸 Alumni Session Photo (सत्राचा फोटो - पर्यायी)</label>
+                                <input type="file" name="photo" accept="image/*" class="w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-orange-50 file:text-orange-700 hover:file:bg-orange-100 dark:file:bg-slate-800 dark:file:text-slate-300">
+                            </div>
+                        </div>
+                        <button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg text-sm font-bold transition-colors mt-2">Submit to HOD</button>
+                    </form>
+                </div>
+
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Bulk Upload via CSV</h3>
+                    <p class="text-xs text-slate-500 mb-4">Upload multiple alumni talk records simultaneously.</p>
+                    <div class="flex flex-col sm:flex-row items-center gap-4">
+                        <button onclick="downloadAlumniTalkTemplate()" class="whitespace-nowrap text-orange-600 hover:text-orange-700 bg-orange-50 hover:bg-orange-100 px-4 py-2.5 rounded-lg text-xs font-bold transition-colors border border-orange-200"><i data-lucide="download" class="w-4 h-4 inline-block mr-1"></i> Download Format</button>
+                        <input type="file" id="at-csv" accept=".csv" class="block w-full text-sm text-slate-500 file:mr-4 file:py-2.5 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 dark:file:bg-slate-800 dark:file:text-slate-300">
+                        <button onclick="uploadAlumniTalkCSV()" class="whitespace-nowrap bg-orange-500 hover:bg-orange-600 text-white px-6 py-2.5 rounded-lg text-sm font-bold transition-colors shadow-sm">Upload CSV</button>
+                    </div>
+                </div>
+            </div>
+        `;
+        if (window.lucide) window.lucide.createIcons();
+    } else if (state.activeStaffTab === 'academic_topper') {
+        container.innerHTML = `
+            <div class="space-y-6 animate-fade-in">
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Add Academic Topper</h3>
+                    <p class="text-xs text-slate-500 mb-6">Record exam rank holders and toppers for college newsletters and recognition.</p>
+                    <form onsubmit="submitAcademicTopper(event)" class="space-y-4">
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div><label class="block text-xs font-bold mb-1">Exam Name</label><input type="text" name="exam_name" required placeholder="e.g. Summer 2026 Exam" value="Summer 2026 Exam" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Class / Division</label><input type="text" name="class_year" required placeholder="e.g. Second Year (A) or Third Year (B)" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div>
+                                <label class="block text-xs font-bold mb-1">Rank</label>
+                                <select name="rank" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700">
+                                    <option value="I">Rank I (First)</option>
+                                    <option value="II">Rank II (Second)</option>
+                                    <option value="III">Rank III (Third)</option>
+                                </select>
+                            </div>
+                            <div><label class="block text-xs font-bold mb-1">Student Full Name</label><input type="text" name="student_name" required placeholder="e.g. INGALE DIVYA SATISH" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Percentage / Marks</label><input type="text" name="percentage" required placeholder="e.g. 98.00%" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div>
+                                <label class="block text-xs font-bold mb-1">Academic Year</label>
+                                <select name="academic_year" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700">
+                                    ${getAcademicYearOptionsHtml('2025-26')}
+                                </select>
+                            </div>
+                            <div class="md:col-span-2">
+                                <label class="block text-xs font-bold mb-1">📸 Student Photo (विद्यार्थ्याचा फोटो - ऐच्छिक)</label>
+                                <input type="file" name="photo" accept="image/*" class="w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 dark:file:bg-slate-800 dark:file:text-slate-300">
+                            </div>
+                        </div>
+                        <button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg text-sm font-bold transition-colors mt-2">Submit to HOD</button>
+                    </form>
+                </div>
+
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Bulk Upload via CSV</h3>
+                    <p class="text-xs text-slate-500 mb-4">Upload all class toppers in bulk via CSV format.</p>
+                    <div class="flex flex-col sm:flex-row items-center gap-4">
+                        <button onclick="downloadAcademicTopperTemplate()" class="whitespace-nowrap text-orange-600 hover:text-orange-700 bg-orange-50 hover:bg-orange-100 px-4 py-2.5 rounded-lg text-xs font-bold transition-colors border border-orange-200"><i data-lucide="download" class="w-4 h-4 inline-block mr-1"></i> Download Format</button>
+                        <input type="file" id="top-csv" accept=".csv" class="block w-full text-sm text-slate-500 file:mr-4 file:py-2.5 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 dark:file:bg-slate-800 dark:file:text-slate-300">
+                        <button onclick="uploadAcademicTopperCSV()" class="whitespace-nowrap bg-orange-500 hover:bg-orange-600 text-white px-6 py-2.5 rounded-lg text-sm font-bold transition-colors shadow-sm">Upload CSV</button>
+                    </div>
+                </div>
+            </div>
+        `;
+        if (window.lucide) window.lucide.createIcons();
+    } else if (state.activeStaffTab === 'mous') {
+        container.innerHTML = `
+            <div class="space-y-6 animate-fade-in">
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Add Industry MOU</h3>
+                    <p class="text-xs text-slate-500 mb-6">Record signed Memorandum of Understanding with industries and partner companies.</p>
+                    <form onsubmit="submitMOU(event)" class="space-y-4">
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Name of Company / Institution</label><input type="text" name="company_name" required placeholder="e.g. iGAP Technologies Private Limited, Kolhapur" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">MOU Signed Date</label><input type="date" name="start_date" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Expiry / Valid Till Date</label><input type="date" name="end_date" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Validity Duration</label><input type="text" name="validity_duration" placeholder="e.g. 5 Years or 2026 to 2030" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div>
+                                <label class="block text-xs font-bold mb-1">Academic Year</label>
+                                <select name="academic_year" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700">
+                                    ${getAcademicYearOptionsHtml('2025-26')}
+                                </select>
+                            </div>
+                            <div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Objective & Scope</label><textarea name="objective_scope" rows="3" placeholder="e.g. Student training, live industrial projects, and technical workshops" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></textarea></div>
+                        </div>
+                        <button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg text-sm font-bold transition-colors mt-2">Submit to HOD</button>
+                    </form>
+                </div>
+
+                <div class="bg-white border border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+                    <h3 class="text-md font-bold text-slate-950 dark:text-white uppercase tracking-widest border-b border-slate-100 dark:border-slate-800 pb-2 mb-6">Bulk Upload via CSV</h3>
+                    <p class="text-xs text-slate-500 mb-4">Upload multiple company MOUs in bulk via CSV format.</p>
+                    <div class="flex flex-col sm:flex-row items-center gap-4">
+                        <button onclick="downloadMOUTemplate()" class="whitespace-nowrap text-orange-600 hover:text-orange-700 bg-orange-50 hover:bg-orange-100 px-4 py-2.5 rounded-lg text-xs font-bold transition-colors border border-orange-200"><i data-lucide="download" class="w-4 h-4 inline-block mr-1"></i> Download Format</button>
+                        <input type="file" id="mou-csv" accept=".csv" class="block w-full text-sm text-slate-500 file:mr-4 file:py-2.5 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 dark:file:bg-slate-800 dark:file:text-slate-300">
+                        <button onclick="uploadMOUCSV()" class="whitespace-nowrap bg-orange-500 hover:bg-orange-600 text-white px-6 py-2.5 rounded-lg text-sm font-bold transition-colors shadow-sm">Upload CSV</button>
+                    </div>
+                </div>
+            </div>
+        `;
+        if (window.lucide) window.lucide.createIcons();
     } else if (state.activeStaffTab === 'industrial_visit') {
         container.innerHTML = `
             <div class="space-y-8 animate-fade-in">
@@ -1725,10 +3018,20 @@ async function renderStaffDashboardPanel() {
                             <div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Name of industry</label><input type="text" name="name_of_industry" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
                             <div><label class="block text-xs font-bold mb-1">Date of visit</label><input type="date" name="date_of_visit" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
                             <div><label class="block text-xs font-bold mb-1">Year / Semester</label><input type="text" name="year_semester" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
-                            <div><label class="block text-xs font-bold mb-1">Name of Coordinator/s</label><input type="text" name="name_of_coordinator" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div><label class="block text-xs font-bold mb-1">Name of Coordinator/s</label>${coordinatorInputHtml}</div>
                             <div><label class="block text-xs font-bold mb-1">No. of Beneficiary</label><input type="number" name="no_of_beneficiary" required min="1" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
                             <div><label class="block text-xs font-bold mb-1">Relevant to Course</label><input type="text" name="relevant_to_course" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
-                            <div><label class="block text-xs font-bold mb-1">Mapping with PO /PSO /Level</label><input type="text" name="mapping_po_pso" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            ${renderPOInputHtml('mapping_po_pso', 'Mapping with PO / PSO / Level', isCSE)}
+                            <div>
+                                <label class="block text-xs font-bold mb-1">Academic Year</label>
+                                <select name="academic_year" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700">
+                                    ${getAcademicYearOptionsHtml('2025-26')}
+                                </select>
+                            </div>
+                            <div class="md:col-span-2">
+                                <label class="block text-xs font-bold mb-1">📸 Industrial Visit Photo (व्हिजिटचा फोटो - पर्यायी)</label>
+                                <input type="file" name="photo" accept="image/*" class="w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-orange-50 file:text-orange-700 hover:file:bg-orange-100 dark:file:bg-slate-800 dark:file:text-slate-300">
+                            </div>
                         </div>
                         <button type="submit" id="iv-submit-btn" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg text-sm font-bold mt-4 transition-colors">Submit to HOD</button>
                     </form>
@@ -1758,8 +3061,18 @@ async function renderStaffDashboardPanel() {
                             <div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Type of Activity & Details</label><textarea name="type_of_activity" rows="2" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></textarea></div>
                             <div><label class="block text-xs font-bold mb-1">Organizing Body/ Level</label><input type="text" name="organizing_body" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
                             <div><label class="block text-xs font-bold mb-1">Award/Prize</label><input type="text" name="award_prize" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
-                            <div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Name/s and EnrollNo of Participant/s</label><textarea name="name_and_enrollno" rows="2" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></textarea></div>
-                            <div><label class="block text-xs font-bold mb-1">Relevance to PO's / PSO's</label><input type="text" name="relevance_po_pso" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div class="md:col-span-1"><label class="block text-xs font-bold mb-1">Name of Participant(s)</label><textarea name="participant_name" rows="2" required placeholder="e.g. Rahul Patil" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></textarea></div><div class="md:col-span-1"><label class="block text-xs font-bold mb-1">Enrollment No(s)</label><textarea name="participant_enrollment_no" rows="2" required placeholder="e.g. 21001" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></textarea></div>
+                            ${renderPOInputHtml('relevance_po_pso', "Relevance to PO's / PSO's", isCSE)}
+                            <div>
+                                <label class="block text-xs font-bold mb-1">Academic Year</label>
+                                <select name="academic_year" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700">
+                                    ${getAcademicYearOptionsHtml('2025-26')}
+                                </select>
+                            </div>
+                            <div class="md:col-span-2">
+                                <label class="block text-xs font-bold mb-1">📸 Event / Certificate Photo (इव्हेंट किंवा सर्टिफिकेट फोटो - पर्यायी)</label>
+                                <input type="file" name="photo" accept="image/*" class="w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-orange-50 file:text-orange-700 hover:file:bg-orange-100 dark:file:bg-slate-800 dark:file:text-slate-300">
+                            </div>
                         </div>
                         <button type="submit" id="co-submit-btn" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg text-sm font-bold mt-4 transition-colors">Submit to HOD</button>
                     </form>
@@ -1789,8 +3102,18 @@ async function renderStaffDashboardPanel() {
                             <div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Type of Activity & Details</label><textarea name="type_of_activity" rows="2" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></textarea></div>
                             <div><label class="block text-xs font-bold mb-1">Organizing Body/ Level</label><input type="text" name="organizing_body" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
                             <div><label class="block text-xs font-bold mb-1">Award/Prize</label><input type="text" name="award_prize" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
-                            <div class="md:col-span-2"><label class="block text-xs font-bold mb-1">Name/s and EnrollNo of Participant/s</label><textarea name="name_and_enrollno" rows="2" required class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></textarea></div>
-                            <div><label class="block text-xs font-bold mb-1">Relevance to PO's / PSO's</label><input type="text" name="relevance_po_pso" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></div>
+                            <div class="md:col-span-1"><label class="block text-xs font-bold mb-1">Name of Participant(s)</label><textarea name="participant_name" rows="2" required placeholder="e.g. Rahul Patil" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></textarea></div><div class="md:col-span-1"><label class="block text-xs font-bold mb-1">Enrollment No(s)</label><textarea name="participant_enrollment_no" rows="2" required placeholder="e.g. 21001" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700"></textarea></div>
+                            ${renderPOInputHtml('relevance_po_pso', "Relevance to PO's / PSO's", isCSE)}
+                            <div>
+                                <label class="block text-xs font-bold mb-1">Academic Year</label>
+                                <select name="academic_year" class="w-full px-3 py-2 border rounded-lg dark:bg-slate-900 dark:border-slate-700">
+                                    ${getAcademicYearOptionsHtml('2025-26')}
+                                </select>
+                            </div>
+                            <div class="md:col-span-2">
+                                <label class="block text-xs font-bold mb-1">📸 Event / Certificate Photo (इव्हेंट किंवा सर्टिफिकेट फोटो - पर्यायी)</label>
+                                <input type="file" name="photo" accept="image/*" class="w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-orange-50 file:text-orange-700 hover:file:bg-orange-100 dark:file:bg-slate-800 dark:file:text-slate-300">
+                            </div>
                         </div>
                         <button type="submit" id="ex-submit-btn" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2 rounded-lg text-sm font-bold mt-4 transition-colors">Submit to HOD</button>
                     </form>
@@ -1848,9 +3171,9 @@ async function renderStaffDashboardPanel() {
                         <table class="w-full text-left text-sm text-slate-600 dark:text-slate-400">
                             <thead class="bg-slate-50 dark:bg-slate-800/50 text-xs uppercase font-bold sticky top-0">
                                 <tr>
-                                    <th class="px-4 py-2 w-16">Roll</th>
-                                    <th class="px-4 py-2">Name</th>
-                                    <th class="px-4 py-2">Enroll No</th>
+                                    <th class="px-4 py-2 w-36">Enrollment No</th>
+                                    <th class="px-4 py-2 w-20 text-center">Roll No</th>
+                                    <th class="px-4 py-2">Student Name</th>
                                     <th class="px-4 py-2 w-16 text-center">Action</th>
                                 </tr>
                             </thead>
@@ -1911,6 +3234,10 @@ async function renderStaffDashboardPanel() {
                     <div>
                         <label class="block text-xs font-semibold text-slate-450 dark:text-slate-400 mb-2 uppercase tracking-wider">Overview Description</label>
                         <textarea name="overview" rows="4" required class="w-full bg-slate-50 border border-slate-200 dark:bg-slate-900/50 dark:border-slate-800 rounded-xl px-4 py-3 text-xs outline-none focus:border-blue-500 transition-colors">${dept.overview || ''}</textarea>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-450 dark:text-slate-400 mb-2 uppercase tracking-wider">Establishment Year</label>
+                        <input type="text" name="established_year" placeholder="e.g. 1983" value="${dept.established_year || ''}" class="w-full bg-slate-50 border border-slate-200 dark:bg-slate-900/50 dark:border-slate-800 rounded-xl px-4 py-3 text-xs outline-none focus:border-blue-500 transition-colors">
                     </div>
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-6">
                         <div>
@@ -2203,23 +3530,27 @@ async function updateDeptDetails(event) {
     event.preventDefault();
     const form = event.target;
     const formData = new FormData(form);
-    formData.append('department', getActiveDepartmentId());
-
+    
     try {
-        const response = await fetch(`/api/department-updates/`, {
+        const response = await fetch(`/api/departments/${getActiveDepartmentId()}/update/`, {
             method: 'POST',
-            headers: { 'X-CSRFToken': getCookie('csrftoken'), 'X-Department-Id': getActiveDepartmentId() },
+            headers: { 'X-CSRFToken': getCookie('csrftoken') },
             body: formData
         });
 
         if (response.ok) {
-            showToast('Department update sent for HOD Approval!', 'success');
+            showToast('Department details updated successfully!', 'success');
+            await loadDepartments(); // Fetch new data for main dashboard cache
+            if (state.currentUser && state.currentUser.role === 'HOD') {
+                // For HOD, it updates instantly, so reload their own active dept view
+                await loadDepartmentDashboard(state.selectedDepartment.code);
+            }
             renderStaffDashboardPanel();
         } else {
             showToast('Could not submit department update.', 'error');
         }
     } catch (err) {
-        showToast('Server update error.', 'error');
+        showToast('Communication fail.', 'error');
     }
 }
 
@@ -2228,12 +3559,19 @@ async function deleteItem(modelType, itemId) {
     if (!confirm('Are you sure you want to delete this record?')) return;
     try {
         let url = `/api/items/${modelType}/${itemId}/`;
-        if (modelType === 'faculty') url = `/api/faculties/${itemId}/`;
-        if (modelType === 'placements') url = `/api/placements/${itemId}/`;
-        const response = await fetch(url, {
+        if (modelType === 'faculty' || modelType === 'faculties') url = `/api/faculties/${itemId}/`;
+        if (modelType === 'placements' || modelType === 'placement') url = `/api/placements/${itemId}/`;
+        let response = await fetch(url, {
             method: 'DELETE',
             headers: { 'X-CSRFToken': getCookie('csrftoken'), 'X-Department-Id': getActiveDepartmentId() }
         });
+
+        if (!response.ok) {
+            response = await fetch(`/api/${modelType}/${itemId}/`, {
+                method: 'DELETE',
+                headers: { 'X-CSRFToken': getCookie('csrftoken'), 'X-Department-Id': getActiveDepartmentId() }
+            });
+        }
 
         if (response.ok) {
             showToast('Record deleted successfully.', 'success');
@@ -2564,9 +3902,15 @@ async function openItemModal(modelType, itemId = null) {
                     <input type="text" name="package" required value="${item.package || ''}" placeholder="4.2 LPA" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
                 </div>
                 <div>
-                    <label class="block text-xs font-semibold text-slate-500 mb-1">Academic Year</label>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Passing Year</label>
                     <input type="number" name="year" required value="${item.year || 2026}" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
                 </div>
+            </div>
+            <div>
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Academic Year</label>
+                <select name="academic_year" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2 text-xs">
+                    ${getAcademicYearOptionsHtml(item.academic_year || '2025-26')}
+                </select>
             </div>
             <div>
                 <label class="block text-xs font-semibold text-slate-500 mb-1">Photo Upload</label>
@@ -2684,6 +4028,13 @@ async function submitItemForm(event, modelType, itemId = null) {
         }
     }
 
+    // Strip empty File instances so Django doesn't overwrite existing files with empty
+    for (const [key, value] of Array.from(formData.entries())) {
+        if (value instanceof File && value.size === 0) {
+            formData.delete(key);
+        }
+    }
+
     let url = itemId 
         ? `/api/items/${modelType}/${itemId}/` 
         : `/api/departments/${deptId}/add/${modelType}/`;
@@ -2724,23 +4075,27 @@ async function updateDeptDetails(event) {
     event.preventDefault();
     const form = event.target;
     const formData = new FormData(form);
-    formData.append('department', getActiveDepartmentId());
-
+    
     try {
-        const response = await fetch(`/api/department-updates/`, {
+        const response = await fetch(`/api/departments/${getActiveDepartmentId()}/update/`, {
             method: 'POST',
-            headers: { 'X-CSRFToken': getCookie('csrftoken'), 'X-Department-Id': getActiveDepartmentId() },
+            headers: { 'X-CSRFToken': getCookie('csrftoken') },
             body: formData
         });
 
         if (response.ok) {
-            showToast('Department update sent for HOD Approval!', 'success');
+            showToast('Department details updated successfully!', 'success');
+            await loadDepartments(); // Fetch new data for main dashboard cache
+            if (state.currentUser && state.currentUser.role === 'HOD') {
+                // For HOD, it updates instantly, so reload their own active dept view
+                await loadDepartmentDashboard(state.selectedDepartment.code);
+            }
             renderStaffDashboardPanel();
         } else {
             showToast('Could not submit department update.', 'error');
         }
     } catch (err) {
-        showToast('Server update error.', 'error');
+        showToast('Communication fail.', 'error');
     }
 }
 
@@ -3527,4 +4882,698 @@ async function changeMyPassword(event) {
     } catch (err) {
         showToast('Server communication error.', 'error');
     }
+}
+
+
+// Single Entry Submissions
+async function submitGenericStaffForm(event, endpoint) {
+    event.preventDefault();
+    const form = event.target;
+    const formData = new FormData(form);
+    
+    // Inject department id if available in state
+    const deptId = getActiveDepartmentId();
+    if (deptId && !formData.has('department')) {
+        formData.append('department', deptId);
+    }
+    
+    // Clean up empty File objects so Django serializer doesn't get confused
+    for (const [key, value] of Array.from(formData.entries())) {
+        if (value instanceof File && value.size === 0) {
+            formData.delete(key);
+        }
+    }
+    
+    try {
+        let headers = {
+            'X-CSRFToken': getCookie('csrftoken')
+        };
+        if (deptId) {
+            headers['X-Department-Id'] = String(deptId);
+        }
+        
+        const res = await fetch(`/api/${endpoint}/`, {
+            method: 'POST',
+            headers: headers,
+            body: formData
+        });
+        
+        if (res.ok) {
+            state.cachedActivities = null;
+            if (state.currentUser && state.currentUser.role === 'HOD') {
+                showToast('Record published successfully to Department!', 'success');
+            } else {
+                showToast('Record submitted successfully to HOD!', 'success');
+            }
+            form.reset();
+            // Invalidate activity cache & reload views
+            if (typeof loadEditorStatusItems === 'function') loadEditorStatusItems();
+            if (typeof loadHodPendingItems === 'function') loadHodPendingItems();
+            if (state.selectedDepartmentData && typeof renderDepartmentDashboard === 'function') {
+                renderDepartmentDashboard(state.selectedDepartmentData);
+            }
+        } else {
+            const err = await res.json();
+            console.error(err);
+            const errMsg = Object.entries(err).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`).join(' | ');
+            showToast('Validation failed: ' + (errMsg || 'Check inputs.'), 'error');
+        }
+    } catch(e) {
+        console.error(e);
+        showToast('Network error during submission', 'error');
+    }
+}
+
+async function submitExpertLecture(event) { await submitGenericStaffForm(event, 'expert-lectures'); }
+async function submitIndustrialVisit(event) { await submitGenericStaffForm(event, 'industrial-visits'); }
+async function submitCoCurricular(event) { await submitGenericStaffForm(event, 'cocurricular'); }
+async function submitExtracurricular(event) { await submitGenericStaffForm(event, 'extracurricular'); }
+async function submitStudent(event) { await submitGenericStaffForm(event, 'students'); }
+async function submitAlumniTalk(event) { await submitGenericStaffForm(event, 'alumni-talks'); }
+async function submitAcademicTopper(event) { await submitGenericStaffForm(event, 'academic-toppers'); }
+async function submitMOU(event) { await submitGenericStaffForm(event, 'mous'); }
+
+// CSV Uploads
+async function uploadGenericCSV(endpoint, fileInputId) {
+    const fileInput = document.getElementById(fileInputId);
+    if (!fileInput.files.length) {
+        return showToast('Please select a CSV file first', 'error');
+    }
+    const formData = new FormData();
+    formData.append('file', fileInput.files[0]);
+    const deptId = getActiveDepartmentId();
+    if (deptId) {
+        formData.append('department', deptId);
+    }
+    
+    try {
+        const res = await fetch(`/api/${endpoint}/upload_csv/`, {
+            method: 'POST',
+            headers: {
+                'X-CSRFToken': getCookie('csrftoken')
+            },
+            body: formData
+        });
+        if (res.ok) {
+            showToast('CSV uploaded and processed successfully!', 'success');
+            fileInput.value = '';
+        } else {
+            const err = await res.json();
+            showToast(err.error || 'Failed to upload CSV', 'error');
+        }
+    } catch(e) {
+        showToast('Network error during upload', 'error');
+    }
+}
+
+async function uploadExpertLectureCSV() { await uploadGenericCSV('expert-lectures', 'el-csv'); }
+async function uploadIndustrialVisitCSV() { await uploadGenericCSV('industrial-visits', 'iv-csv'); }
+async function uploadCoCurricularCSV() { await uploadGenericCSV('cocurricular', 'co-csv'); }
+async function uploadExtracurricularCSV() { await uploadGenericCSV('extracurricular', 'ex-csv'); }
+async function uploadStudentCSV() { await uploadGenericCSV('students', 'student-csv'); }
+async function uploadAlumniTalkCSV() { await uploadGenericCSV('alumni-talks', 'at-csv'); }
+async function uploadAcademicTopperCSV() { await uploadGenericCSV('academic-toppers', 'top-csv'); }
+async function uploadMOUCSV() { await uploadGenericCSV('mous', 'mou-csv'); }
+
+// Download Templates
+function downloadExpertLectureTemplate() { downloadGenericTemplate('expert-lectures'); }
+function downloadIndustrialVisitTemplate() { downloadGenericTemplate('industrial-visits'); }
+function downloadCoCurricularTemplate() { downloadGenericTemplate('cocurricular'); }
+function downloadExtracurricularTemplate() { downloadGenericTemplate('extracurricular'); }
+function downloadStudentTemplate() { downloadGenericTemplate('students'); }
+function downloadAlumniTalkTemplate() { downloadGenericTemplate('alumni-talks'); }
+function downloadAcademicTopperTemplate() { downloadGenericTemplate('academic-toppers'); }
+function downloadMOUTemplate() { downloadGenericTemplate('mous'); }
+
+function downloadGenericTemplate(modelType) {
+    let headers = "";
+    if (modelType === 'expert-lectures') {
+        headers = "expert_name,expert_designation,expert_organization,expert_contact,expert_email,date_of_lecture,topic,year_semester,number_of_students_attended,name_of_coordinator,relevance_po_pso,academic_year";
+    } else if (modelType === 'industrial-visits') {
+        headers = "name_of_industry,date_of_visit,year_semester,no_of_beneficiary,name_of_coordinator,relevant_to_course,mapping_po_pso,academic_year";
+    } else if (modelType === 'cocurricular') {
+        headers = "date,type_of_activity,organizing_body,award_prize,participant_name,participant_enrollment_no,relevance_po_pso";
+    } else if (modelType === 'extracurricular') {
+        headers = "date,type_of_activity,organizing_body,award_prize,participant_name,participant_enrollment_no,relevance_po_pso";
+    } else if (modelType === 'students') {
+        headers = "roll_no,enroll_no,name,address,contact_no,parents_no";
+    } else if (modelType === 'alumni-talks') {
+        headers = "alumni_name,passout_batch,designation_organization,date_of_talk,topic,target_audience,number_of_students_attended,name_of_coordinator,academic_year";
+    } else if (modelType === 'academic-toppers') {
+        headers = "exam_name,class_year,rank,student_name,percentage,academic_year";
+    } else if (modelType === 'mous') {
+        headers = "company_name,start_date,end_date,validity_duration,objective_scope,academic_year";
+    }
+    
+    if (headers) {
+        const blob = new Blob([headers + "\n"], { type: 'text/csv' });
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${modelType}_template.csv`;
+        a.click();
+        window.URL.revokeObjectURL(url);
+    }
+}
+
+
+
+async function loadHodPendingItems() {
+    const list = document.getElementById('hod-pending-list');
+    if (!list) return;
+
+    list.innerHTML = '<p class="text-slate-500 text-center">Fetching data...</p>';
+    const deptId = getActiveDepartmentId();
+    if (!deptId) {
+        list.innerHTML = '<p class="text-red-500 text-center">Department ID not found.</p>';
+        return;
+    }
+
+    try {
+        const endpoints = [
+            { type: 'expert-lectures', label: 'Expert Lecture' },
+            { type: 'alumni-talks', label: 'Alumni Talk' },
+            { type: 'academic-toppers', label: 'Academic Topper' },
+            { type: 'mous', label: 'MOU / Partnership' },
+            { type: 'industrial-visits', label: 'Industrial Visit' },
+            { type: 'cocurricular', label: 'Co-Curricular' },
+            { type: 'extracurricular', label: 'Extra-Curricular' },
+            { type: 'department-updates', label: 'Department Update' },
+            { type: 'faculties', label: 'Faculty Member' },
+            { type: 'placements', label: 'Placement' }
+        ];
+
+        let allPending = [];
+        const fetchPromises = endpoints.map(async (ep) => {
+            const res = await fetch(`/api/${ep.type}/?status=PENDING_HOD&department=${deptId}`);
+            if (res.ok) {
+                const data = await res.json();
+                data.forEach(item => {
+                    item._modelType = ep.type;
+                    item._label = ep.label;
+                    allPending.push(item);
+                });
+            }
+        });
+        await Promise.all(fetchPromises);
+
+        // Sort by created_at or id descending (newest first)
+        allPending.sort((a, b) => {
+            const dateA = a.created_at ? new Date(a.created_at).getTime() : a.id;
+            const dateB = b.created_at ? new Date(b.created_at).getTime() : b.id;
+            return dateB - dateA;
+        });
+
+        if (allPending.length === 0) {
+            list.innerHTML = `<div class="p-8 text-center border border-dashed border-slate-200 dark:border-slate-700 rounded-xl"><p class="text-slate-500">No pending approvals.</p></div>`;
+            return;
+        }
+        
+        state.hodPendingItems = allPending;
+
+        list.innerHTML = allPending.map(item => `
+            <div class="p-4 border border-slate-200 dark:border-slate-700 rounded-xl bg-orange-50/50 dark:bg-orange-900/10">
+                <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+                    <div>
+                        <span class="text-[10px] font-bold text-orange-600 bg-orange-600/10 px-2 py-0.5 rounded uppercase">${item._label}</span>
+                        <h4 class="text-sm font-bold text-slate-800 dark:text-white mt-1">${item._modelType === 'department-updates' ? 'Department Info Update' : (item.name || item.student_name || item.topic || item.name_of_industry || item.type_of_activity || 'Item')}</h4>
+                        <p class="text-xs text-slate-500 mt-1">Date: ${item.created_at ? new Date(item.created_at).toLocaleDateString() : (item.date_of_lecture || item.date_of_visit || item.date || 'N/A')}</p>
+                    </div>
+                    <div class="flex gap-2 flex-wrap">
+                        <button onclick="viewHodItemDetails('${item._modelType}', ${item.id})" class="px-3 py-1.5 bg-blue-100 hover:bg-blue-200 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 dark:hover:bg-blue-900/50 rounded text-xs font-bold transition-colors"><i data-lucide="eye" class="w-3 h-3 inline-block mr-1"></i> View Full Details</button>
+                        <button onclick="approveHodItem('${item._modelType}', ${item.id})" class="px-3 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded text-xs font-bold transition-colors"><i data-lucide="check" class="w-3 h-3 inline-block mr-1"></i> Approve</button>
+                        <button onclick="rejectHodItem('${item._modelType}', ${item.id})" class="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded text-xs font-bold transition-colors"><i data-lucide="x" class="w-3 h-3 inline-block mr-1"></i> Reject</button>
+                        <button onclick="deleteSubmissionItem('${item._modelType}', ${item.id}, 'hod-pending')" class="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded text-xs font-bold transition-colors" title="Permanently delete from database"><i data-lucide="trash-2" class="w-3 h-3 inline-block mr-1"></i> Delete</button>
+                    </div>
+                </div>
+            </div>
+        `).join('');
+        if (window.lucide) window.lucide.createIcons();
+    } catch (e) {
+        list.innerHTML = `<p class="text-red-500 text-center">Error loading pending items.</p>`;
+    }
+}
+
+async function approveHodItem(modelType, id) {
+    if (!confirm('Approve this item for publishing?')) return;
+    try {
+        const res = await fetch(`/api/${modelType}/${id}/approve/`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': getCookie('csrftoken')
+            }
+        });
+        if (res.ok) {
+            showToast('Item Approved', 'success');
+            state.cachedActivities = null;
+            loadHodPendingItems();
+        } else {
+            showToast('Failed to approve', 'error');
+        }
+    } catch(e) { showToast('Network Error', 'error'); }
+}
+
+async function rejectHodItem(modelType, id) {
+    const reason = prompt('Enter reason for rejection:');
+    if (reason === null) return; // Cancelled
+    try {
+        const res = await fetch(`/api/${modelType}/${id}/`, {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': getCookie('csrftoken')
+            },
+            body: JSON.stringify({ status: 'REJECTED', rejection_reason: reason })
+        });
+        if (res.ok) {
+            showToast('Item Rejected', 'success');
+            state.cachedActivities = null;
+            loadHodPendingItems();
+        } else {
+            showToast('Failed to reject', 'error');
+        }
+    } catch(e) { showToast('Network Error', 'error'); }
+}
+
+async function deleteSubmissionItem(modelType, itemId, sourceContext) {
+    if (!confirm('Are you sure you want to permanently delete this record from both the system and database?')) return;
+    try {
+        let url = `/api/${modelType}/${itemId}/`;
+        if (['notices', 'notice', 'downloads', 'download'].includes(modelType)) {
+            url = `/api/items/${modelType}/${itemId}/`;
+        }
+
+        let res = await fetch(url, {
+            method: 'DELETE',
+            headers: {
+                'X-CSRFToken': getCookie('csrftoken'),
+                'X-Department-Id': getActiveDepartmentId()
+            }
+        });
+
+        if (!res.ok) {
+            res = await fetch(`/api/items/${modelType}/${itemId}/`, {
+                method: 'DELETE',
+                headers: {
+                    'X-CSRFToken': getCookie('csrftoken'),
+                    'X-Department-Id': getActiveDepartmentId()
+                }
+            });
+        }
+
+        if (res.ok) {
+            showToast('Record permanently deleted from database.', 'success');
+            state.cachedActivities = null;
+            if (sourceContext === 'hod-pending') {
+                loadHodPendingItems();
+            } else if (sourceContext === 'hod-approved') {
+                loadHodApprovedItems();
+            } else if (sourceContext === 'editor') {
+                loadEditorStatusItems();
+            } else if (sourceContext === 'activities') {
+                renderDeptDashboardPanel();
+            } else if (sourceContext === 'notices') {
+                if (state.selectedDepartment && typeof loadDepartmentDashboard === 'function') {
+                    loadDepartmentDashboard(state.selectedDepartment.code);
+                } else {
+                    renderDeptDashboardPanel();
+                }
+            } else {
+                if (typeof loadHodPendingItems === 'function') loadHodPendingItems();
+                if (typeof loadHodApprovedItems === 'function') loadHodApprovedItems();
+                if (typeof loadEditorStatusItems === 'function') loadEditorStatusItems();
+                if (typeof renderStaffDashboardPanel === 'function') renderStaffDashboardPanel();
+            }
+        } else {
+            let errorMsg = 'Failed to delete record.';
+            try {
+                const errData = await res.json();
+                if (errData.error) errorMsg = errData.error;
+                else if (errData.detail) errorMsg = errData.detail;
+            } catch(e) {}
+            showToast(errorMsg, 'error');
+        }
+    } catch (err) {
+        console.error(err);
+        showToast('Network error while deleting.', 'error');
+    }
+}
+
+async function loadHodApprovedItems() {
+    const list = document.getElementById('hod-approved-list');
+    if (!list) return;
+
+    list.innerHTML = '<p class="text-slate-500 text-center">Fetching data...</p>';
+    const deptId = getActiveDepartmentId();
+    if (!deptId) return;
+
+    try {
+        const endpoints = [
+            { type: 'expert-lectures', label: 'Expert Lecture' },
+            { type: 'alumni-talks', label: 'Alumni Talk' },
+            { type: 'academic-toppers', label: 'Academic Topper' },
+            { type: 'mous', label: 'MOU / Partnership' },
+            { type: 'industrial-visits', label: 'Industrial Visit' },
+            { type: 'cocurricular', label: 'Co-Curricular' },
+            { type: 'extracurricular', label: 'Extra-Curricular' },
+            { type: 'department-updates', label: 'Department Update' },
+            { type: 'faculties', label: 'Faculty Member' },
+            { type: 'placements', label: 'Placement' }
+        ];
+
+        let allApproved = [];
+        const fetchPromises = endpoints.map(async (ep) => {
+            const res = await fetch(`/api/${ep.type}/?status=APPROVED&department=${deptId}`);
+            if (res.ok) {
+                const data = await res.json();
+                data.forEach(item => {
+                    item._modelType = ep.type;
+                    item._label = ep.label;
+                    allApproved.push(item);
+                });
+            }
+        });
+        await Promise.all(fetchPromises);
+
+        // Sort by created_at or id descending (newest first)
+        allApproved.sort((a, b) => {
+            const dateA = a.created_at ? new Date(a.created_at).getTime() : a.id;
+            const dateB = b.created_at ? new Date(b.created_at).getTime() : b.id;
+            return dateB - dateA;
+        });
+
+        if (allApproved.length === 0) {
+            list.innerHTML = `<div class="p-8 text-center border border-dashed border-slate-200 dark:border-slate-700 rounded-xl"><p class="text-slate-500">No published items found.</p></div>`;
+            return;
+        }
+
+        list.innerHTML = allApproved.map(item => `
+            <div class="p-4 border border-slate-200 dark:border-slate-700 rounded-xl bg-green-50 dark:bg-green-900/10 relative overflow-hidden">
+                <div class="absolute top-0 right-0 bg-green-500 text-white text-[10px] font-bold px-2 py-1 rounded-bl-lg">PUBLISHED</div>
+                <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                    <div>
+                        <span class="text-[10px] font-bold text-green-600 bg-green-600/10 px-2 py-0.5 rounded uppercase">${item._label}</span>
+                        <h4 class="text-sm font-bold text-slate-800 dark:text-white mt-1">${item._modelType === 'department-updates' ? 'Department Info Update' : (item.name || item.student_name || item.topic || item.name_of_industry || item.type_of_activity || 'Item')}</h4>
+                        <p class="text-xs text-slate-500 mt-1">Date: ${item.created_at ? new Date(item.created_at).toLocaleDateString() : (item.date_of_lecture || item.date_of_visit || item.date || 'N/A')}</p>
+                        ${item.name_of_coordinator ? `<p class="text-xs text-slate-500">Coordinator: ${item.name_of_coordinator}</p>` : ''}
+                    </div>
+                    <div class="flex items-center gap-2 mt-2 sm:mt-0 flex-shrink-0">
+                        <button onclick="deleteSubmissionItem('${item._modelType}', ${item.id}, 'hod-approved')" class="px-3 py-1.5 bg-red-100 hover:bg-red-600 text-red-700 hover:text-white dark:bg-red-900/30 dark:text-red-400 dark:hover:bg-red-700 dark:hover:text-white rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm" title="Permanently delete from database">
+                            <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Delete Record
+                        </button>
+                    </div>
+                </div>
+            </div>
+        `).join('');
+        if (window.lucide) window.lucide.createIcons();
+    } catch (e) {
+        list.innerHTML = `<p class="text-red-500 text-center">Error loading approved items.</p>`;
+    }
+}
+
+async function loadEditorStatusItems() {
+    const list = document.getElementById('editor-status-list');
+    if (!list) return;
+
+    list.innerHTML = '<p class="text-slate-500 text-center">Fetching data...</p>';
+    const deptId = getActiveDepartmentId();
+    if (!deptId) return;
+
+    try {
+        const endpoints = [
+            { type: 'expert-lectures', label: 'Expert Lecture' },
+            { type: 'alumni-talks', label: 'Alumni Talk' },
+            { type: 'academic-toppers', label: 'Academic Topper' },
+            { type: 'mous', label: 'MOU / Partnership' },
+            { type: 'industrial-visits', label: 'Industrial Visit' },
+            { type: 'cocurricular', label: 'Co-Curricular' },
+            { type: 'extracurricular', label: 'Extra-Curricular' },
+            { type: 'department-updates', label: 'Department Update' },
+            { type: 'faculties', label: 'Faculty Member' },
+            { type: 'placements', label: 'Placement' }
+        ];
+
+        let allItems = [];
+        const fetchPromises = endpoints.map(async (ep) => {
+            const res = await fetch(`/api/${ep.type}/?department=${deptId}`);
+            if (res.ok) {
+                const data = await res.json();
+                data.forEach(item => {
+                    item._modelType = ep.type;
+                    item._label = ep.label;
+                    allItems.push(item);
+                });
+            }
+        });
+        await Promise.all(fetchPromises);
+
+        // Sort by created_at or id descending (newest first)
+        allItems.sort((a, b) => {
+            const dateA = a.created_at ? new Date(a.created_at).getTime() : a.id;
+            const dateB = b.created_at ? new Date(b.created_at).getTime() : b.id;
+            return dateB - dateA;
+        });
+
+        if (allItems.length === 0) {
+            list.innerHTML = `<div class="p-8 text-center border border-dashed border-slate-200 dark:border-slate-700 rounded-xl"><p class="text-slate-500">No submissions found.</p></div>`;
+            return;
+        }
+
+        list.innerHTML = allItems.map(item => {
+            let statusBadge = '';
+            let bgClass = 'bg-slate-50 dark:bg-slate-900/50';
+            
+            if (item.status === 'APPROVED') {
+                statusBadge = `<span class="bg-green-100 text-green-700 px-2 py-0.5 rounded text-[10px] font-bold uppercase">Approved</span>`;
+                bgClass = 'bg-green-50/50 dark:bg-green-900/10 border-green-200 dark:border-green-800/50';
+            } else if (item.status === 'REJECTED') {
+                statusBadge = `<span class="bg-red-100 text-red-700 px-2 py-0.5 rounded text-[10px] font-bold uppercase" title="${item.rejection_reason || ''}">Rejected</span>`;
+                bgClass = 'bg-red-50/50 dark:bg-red-900/10 border-red-200 dark:border-red-800/50';
+            } else {
+                statusBadge = `<span class="bg-orange-100 text-orange-700 px-2 py-0.5 rounded text-[10px] font-bold uppercase">Pending HOD</span>`;
+            }
+
+            return `
+            <div class="p-4 border border-slate-200 dark:border-slate-700 rounded-xl ${bgClass}">
+                <div class="flex justify-between items-start mb-2">
+                    <div>
+                        <span class="text-[10px] font-bold text-orange-500 bg-orange-500/10 px-2 py-0.5 rounded uppercase">${item._label}</span>
+                        <h4 class="text-sm font-bold text-slate-800 dark:text-white mt-1">${item._modelType === 'department-updates' ? 'Department Info Update' : (item.name || item.student_name || item.topic || item.name_of_industry || item.type_of_activity || 'Item')}</h4>
+                        <p class="text-xs text-slate-500 mt-1">Date: ${item.created_at ? new Date(item.created_at).toLocaleDateString() : (item.date_of_lecture || item.date_of_visit || item.date || 'N/A')}</p>
+                    </div>
+                    <div class="flex flex-col items-end gap-2">
+                        ${statusBadge}
+                        ${item.status === 'REJECTED' && item.rejection_reason ? `<p class="text-[10px] text-red-600 max-w-[200px] text-right truncate" title="${item.rejection_reason}">Reason: ${item.rejection_reason}</p>` : ''}
+                        <button onclick="deleteSubmissionItem('${item._modelType}', ${item.id}, 'editor')" class="mt-1 px-2.5 py-1 bg-red-50 hover:bg-red-600 text-red-600 hover:text-white dark:bg-red-900/20 dark:text-red-400 dark:hover:bg-red-600 dark:hover:text-white border border-red-200 dark:border-red-800/50 rounded-lg text-xs font-bold transition-all flex items-center gap-1 shadow-sm" title="Delete submission from database">
+                            <i data-lucide="trash-2" class="w-3 h-3"></i> Delete
+                        </button>
+                    </div>
+                </div>
+            </div>
+            `;
+        }).join('');
+        if (window.lucide) window.lucide.createIcons();
+    } catch (e) {
+        list.innerHTML = `<p class="text-red-500 text-center">Error loading items.</p>`;
+    }
+}
+
+// ==========================================
+// PUBLIC STUDENTS ROLL CALL
+// ==========================================
+let publicStudentsData = [];
+async function loadPublicStudents() {
+    const list = document.getElementById('public-student-list');
+    if (!list) return;
+    
+    list.innerHTML = `<tr><td colspan="3" class="px-6 py-8 text-center text-slate-500">Loading students...</td></tr>`;
+    
+    const classSelect = document.getElementById('public-class-select');
+    const className = classSelect ? classSelect.value : 'FY';
+    const deptId = state.selectedDepartment ? state.selectedDepartment.id : (state.selectedDepartmentData ? state.selectedDepartmentData.department.id : null);
+    
+    if (!deptId) {
+        list.innerHTML = `<tr><td colspan="3" class="px-6 py-8 text-center text-slate-500">Department information not available.</td></tr>`;
+        return;
+    }
+    
+    try {
+        const res = await fetch(`/api/students/?department=${deptId}&class_name=${className}`);
+        if (res.ok) {
+            publicStudentsData = await res.json();
+            publicStudentsData.sort((a, b) => {
+                const rA = Number(a.roll_no);
+                const rB = Number(b.roll_no);
+                if (!isNaN(rA) && !isNaN(rB) && rA > 0 && rB > 0) return rA - rB;
+                const numA = Number(a.enroll_no);
+                const numB = Number(b.enroll_no);
+                if (!isNaN(numA) && !isNaN(numB) && a.enroll_no !== '' && b.enroll_no !== '') return numA - numB;
+                return (a.name || '').localeCompare(b.name || '');
+            });
+            renderPublicStudentsList(publicStudentsData);
+        } else {
+            list.innerHTML = `<tr><td colspan="3" class="px-6 py-8 text-center text-red-500">Failed to load students.</td></tr>`;
+        }
+    } catch (err) {
+        list.innerHTML = `<tr><td colspan="3" class="px-6 py-8 text-center text-red-500">Error loading students.</td></tr>`;
+    }
+}
+
+function filterPublicStudents() {
+    const query = document.getElementById('public-student-search').value.toLowerCase();
+    const filtered = publicStudentsData.filter(s => 
+        (s.name && s.name.toLowerCase().includes(query)) || 
+        (s.enroll_no && s.enroll_no.toLowerCase().includes(query)) ||
+        (s.roll_no && String(s.roll_no).toLowerCase().includes(query))
+    );
+    renderPublicStudentsList(filtered);
+}
+
+function renderPublicStudentsList(students) {
+    const list = document.getElementById('public-student-list');
+    if (!list) return;
+    
+    if (students.length === 0) {
+        list.innerHTML = `<tr><td colspan="3" class="px-6 py-8 text-center text-slate-500">No students found.</td></tr>`;
+        return;
+    }
+    
+    list.innerHTML = students.map(s => `
+        <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
+            <td class="px-6 py-4 font-mono font-semibold text-slate-800 dark:text-slate-200">${s.enroll_no || 'N/A'}</td>
+            <td class="px-6 py-4 text-center font-bold text-blue-600 dark:text-blue-400">${s.roll_no || '-'}</td>
+            <td class="px-6 py-4 font-semibold text-slate-900 dark:text-white">${s.name || '-'}</td>
+        </tr>
+    `).join('');
+}
+
+// ==========================================
+// EDITOR STUDENTS ROLL CALL
+// ==========================================
+async function loadEditorStudents() {
+    const list = document.getElementById('editor-student-list');
+    if (!list) return;
+    
+    list.innerHTML = `<tr><td colspan="4" class="px-4 py-4 text-center text-xs text-slate-500">Loading students...</td></tr>`;
+    
+    const classSelect = document.getElementById('rollcall-class-select');
+    const className = classSelect ? classSelect.value : 'FY';
+    const deptId = getActiveDepartmentId();
+    
+    try {
+        const res = await fetch(`/api/students/?department=${deptId}&class_name=${className}`);
+        if (res.ok) {
+            let data = await res.json();
+            data.sort((a, b) => {
+                const numA = Number(a.enroll_no);
+                const numB = Number(b.enroll_no);
+                if (!isNaN(numA) && !isNaN(numB) && a.enroll_no !== '' && b.enroll_no !== '') return numA - numB;
+                return (a.enroll_no || '').localeCompare(b.enroll_no || '');
+            });
+            if (data.length === 0) {
+                list.innerHTML = `<tr><td colspan="4" class="px-4 py-4 text-center text-xs text-slate-500">No students found for ${className}.</td></tr>`;
+                return;
+            }
+            
+            list.innerHTML = data.map(s => `
+                <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                    <td class="px-4 py-3 font-mono font-semibold text-xs text-slate-700 dark:text-slate-300">${s.enroll_no || 'N/A'}</td>
+                    <td class="px-4 py-3 text-center font-bold text-blue-600 dark:text-blue-400">${s.roll_no || '-'}</td>
+                    <td class="px-4 py-3 font-semibold text-slate-900 dark:text-white">${s.name || '-'}</td>
+                    <td class="px-4 py-3 text-center">
+                        <button onclick="deleteStudent(${s.id})" class="text-red-500 hover:text-red-700 p-1" title="Delete Student"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+                    </td>
+                </tr>
+            `).join('');
+            if (window.lucide) window.lucide.createIcons();
+        } else {
+            list.innerHTML = `<tr><td colspan="4" class="px-4 py-4 text-center text-xs text-red-500">Failed to load students.</td></tr>`;
+        }
+    } catch (err) {
+        list.innerHTML = `<tr><td colspan="4" class="px-4 py-4 text-center text-xs text-red-500">Error loading students.</td></tr>`;
+    }
+}
+
+async function deleteStudent(id) {
+    if (!confirm('Are you sure you want to delete this student?')) return;
+    try {
+        const res = await fetch(`/api/students/${id}/`, {
+            method: 'DELETE',
+            headers: {
+                'X-CSRFToken': getCookie('csrftoken')
+            }
+        });
+        if (res.ok || res.status === 204) {
+            showToast('Student deleted successfully', 'success');
+            loadEditorStudents();
+        } else {
+            showToast('Failed to delete student', 'error');
+        }
+    } catch (err) {
+        showToast('Error deleting student', 'error');
+    }
+}
+
+// ==========================================
+// HOD VIEW DETAILS MODAL
+// ==========================================
+function viewHodItemDetails(modelType, itemId) {
+    const item = state.hodPendingItems.find(i => i._modelType === modelType && i.id === itemId);
+    if (!item) return;
+
+    let detailsHtml = '';
+    
+    // Generate detail fields dynamically based on object keys
+    const excludeKeys = ['id', 'department', 'status', 'created_by', 'approved_by', 'created_at', 'updated_at', '_modelType', '_label'];
+    
+    for (const [key, value] of Object.entries(item)) {
+        if (excludeKeys.includes(key)) continue;
+        
+        let displayValue = value;
+        if (value === null || value === '') displayValue = '<span class="text-slate-400 italic">Not provided</span>';
+        else if (typeof value === 'boolean') displayValue = value ? 'Yes' : 'No';
+        else if (typeof value === 'string' && (value.startsWith('http') || value.startsWith('/media'))) {
+            // It's a file or image
+            if (value.match(/\.(jpeg|jpg|gif|png|webp)$/i)) {
+                displayValue = `<a href="${value}" target="_blank"><img src="${value}" class="max-h-32 rounded-lg border border-slate-200 mt-2"></a>`;
+            } else {
+                displayValue = `<a href="${value}" target="_blank" class="text-blue-500 hover:underline flex items-center gap-1"><i data-lucide="download" class="w-4 h-4"></i> Download / View File</a>`;
+            }
+        }
+        
+        // Format key to look nice (e.g. name_of_industry -> Name Of Industry)
+        const displayKey = key.split('_').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
+
+        detailsHtml += `
+            <div class="border-b border-slate-100 dark:border-slate-800 pb-3">
+                <p class="text-[10px] text-slate-400 uppercase tracking-wider font-bold">${displayKey}</p>
+                <div class="text-sm text-slate-800 dark:text-slate-200 mt-1">${displayValue}</div>
+            </div>
+        `;
+    }
+
+    const html = `
+        <div class="p-6 space-y-6 max-h-[85vh] overflow-y-auto">
+            <div class="flex justify-between items-center sticky top-0 bg-white dark:bg-dkte-darkCard pb-4 border-b border-slate-100 dark:border-slate-800 z-10">
+                <div>
+                    <span class="text-[10px] font-bold text-orange-600 bg-orange-600/10 px-2 py-0.5 rounded uppercase">${item._label}</span>
+                    <h4 class="text-lg font-bold text-slate-900 dark:text-white uppercase tracking-wider mt-2">Full Details</h4>
+                </div>
+                <button onclick="closeModal()" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"><i data-lucide="x" class="w-5 h-5"></i></button>
+            </div>
+            
+            <div class="space-y-4 pt-2">
+                ${detailsHtml}
+            </div>
+            
+            <div class="flex gap-3 justify-end pt-4 border-t border-slate-100 dark:border-slate-800 sticky bottom-0 bg-white dark:bg-dkte-darkCard mt-4">
+                <button onclick="closeModal()" class="px-4 py-2 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-xl text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800">Close</button>
+                <button onclick="rejectHodItem('${item._modelType}', ${item.id}); closeModal();" class="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold transition-colors">Reject</button>
+                <button onclick="approveHodItem('${item._modelType}', ${item.id}); closeModal();" class="px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-xl text-xs font-bold transition-colors">Approve Data</button>
+            </div>
+        </div>
+    `;
+    
+    openModal(html);
 }

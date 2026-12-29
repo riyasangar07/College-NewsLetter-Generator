@@ -14,6 +14,9 @@ router.register(r'department-documents', views.DepartmentDocumentViewSet, basena
 router.register(r'department-updates', views.DepartmentUpdateViewSet, basename='department-update')
 router.register(r'faculties', views.FacultyViewSet, basename='faculty')
 router.register(r'placements', views.PlacementViewSet, basename='placement')
+router.register(r'alumni-talks', views.AlumniTalkViewSet, basename='alumni-talk')
+router.register(r'academic-toppers', views.AcademicTopperViewSet, basename='academic-topper')
+router.register(r'mous', views.MOUViewSet, basename='mou')
 
 urlpatterns = [
     path('api/', include(router.urls)),
@@ -30,19 +33,18 @@ urlpatterns = [
     # Public & general endpoints
     path('api/departments/', views.get_departments, name='get_departments'),
     path('api/departments/<str:code>/', views.get_department_detail, name='get_department_detail'),
+    path('api/departments/<str:code>/activities/', views.get_department_activities, name='get_department_activities'),
     path('api/public/global_items/', views.get_public_global_items, name='get_public_global_items'),
     path('api/contact/', views.submit_contact, name='submit_contact'),
-    path('api/newsletters/', views.public_newsletters, name='public_newsletters'),
-    
+    path('api/staff/submissions/', views.get_staff_submissions, name='get_staff_submissions'),
+        
     # Staff / Admin endpoints
     path('api/departments/<int:dept_id>/update/', views.update_department_details, name='update_department_details'),
     path('api/departments/<int:dept_id>/add/<str:model_type>/', views.add_department_item, name='add_department_item'),
     path('api/items/<str:model_type>/<int:item_id>/', views.manage_department_item, name='manage_department_item'),
     
     # Super Admin specific endpoints
-    path('api/admin/newsletters/pending/', views.get_pending_newsletters, name='get_pending_newsletters'),
-    path('api/admin/newsletters/<int:nl_id>/review/', views.review_newsletter, name='review_newsletter'),
-    path('api/admin/stats/', views.get_admin_dashboard_stats, name='get_admin_dashboard_stats'),
+            path('api/admin/stats/', views.get_admin_dashboard_stats, name='get_admin_dashboard_stats'),
     path('api/office/global_items/', views.get_global_items, name='get_global_items'),
     path('api/office/add/<str:model_type>/', views.add_global_item, name='add_global_item'),
     path('api/office/update/<str:model_type>/<int:item_id>/', views.update_global_item, name='update_global_item'),

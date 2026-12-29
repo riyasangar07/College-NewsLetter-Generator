@@ -2,7 +2,6 @@ from django.db import models
 from django.contrib.auth.models import User
 from django.utils import timezone
 
-
 class ApprovalBaseModel(models.Model):
     STATUS_CHOICES = [
         ('DRAFT', 'Draft'),
@@ -14,6 +13,7 @@ class ApprovalBaseModel(models.Model):
     rejection_reason = models.TextField(blank=True, null=True)
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name="%(class)s_created")
     approved_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="%(class)s_approved")
+    created_at = models.DateTimeField(auto_now_add=True, null=True)
 
     class Meta:
         abstract = True
@@ -26,6 +26,7 @@ class Department(models.Model):
     vision = models.TextField(blank=True, null=True)
     mission = models.TextField(blank=True, null=True)
     overview = models.TextField(blank=True, null=True)
+    established_year = models.CharField(max_length=4, blank=True, null=True)
     time_table_pdf = models.FileField(upload_to='departments/timetables/', blank=True, null=True)
     academic_calendar_pdf = models.FileField(upload_to='departments/calendars/', blank=True, null=True)
 
@@ -62,75 +63,17 @@ class Faculty(ApprovalBaseModel):
             Faculty.objects.filter(department=self.department, is_hod=True).exclude(pk=self.pk).update(is_hod=False)
         super().save(*args, **kwargs)
 
-class Laboratory(models.Model):
-    department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='laboratories')
-    name = models.CharField(max_length=100)
-    equipment = models.TextField(blank=True, null=True, help_text="List of equipment")
-    image = models.ImageField(upload_to='labs/', blank=True, null=True)
-
-    class Meta:
-        verbose_name_plural = "Laboratories"
-
-    def __str__(self):
-        return f"{self.name} ({self.department.code})"
-
-class Newsletter(models.Model):
-    STATUS_CHOICES = [
-        ('PENDING', 'Pending Approval'),
-        ('APPROVED', 'Approved'),
-        ('REJECTED', 'Rejected'),
-    ]
-    department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='newsletters')
-    title = models.CharField(max_length=200)
-    banner_image = models.ImageField(upload_to='newsletters/banners/', blank=True, null=True)
-    description = models.TextField()
-    event_details = models.TextField(blank=True, null=True)
-    pdf_attachment = models.FileField(upload_to='newsletters/pdfs/', blank=True, null=True)
-    publish_date = models.DateField(default=timezone.now)
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='PENDING')
-
-    def __str__(self):
-        return f"{self.title} - {self.department.code} ({self.status})"
-
-class Event(models.Model):
-    department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='events')
-    title = models.CharField(max_length=200)
-    description = models.TextField()
-    date = models.DateField()
-    image = models.ImageField(upload_to='events/', blank=True, null=True)
-
-    def __str__(self):
-        return f"{self.title} ({self.department.code})"
-
-class Workshop(models.Model):
-    department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='workshops')
-    title = models.CharField(max_length=200)
-    resource_person = models.CharField(max_length=100)
-    date = models.DateField()
-    image = models.ImageField(upload_to='workshops/', blank=True, null=True)
-
-    def __str__(self):
-        return f"{self.title} ({self.department.code})"
-
-class Seminar(models.Model):
-    department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='seminars')
-    title = models.CharField(max_length=200)
-    speaker = models.CharField(max_length=100)
-    date = models.DateField()
-    description = models.TextField(blank=True, null=True)
-
-    def __str__(self):
-        return f"{self.title} ({self.department.code})"
-
 class IndustrialVisit(ApprovalBaseModel):
     department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='industrial_visits')
     date_of_visit = models.DateField(null=True, blank=True)
+    academic_year = models.CharField(max_length=20, default='2025-26', blank=True, null=True)
     year_semester = models.CharField(max_length=50, blank=True, null=True)
     name_of_industry = models.CharField(max_length=255, default='Unknown')
     name_of_coordinator = models.CharField(max_length=150, blank=True, null=True)
     no_of_beneficiary = models.IntegerField(default=0)
     relevant_to_course = models.CharField(max_length=255, blank=True, null=True)
     mapping_po_pso = models.CharField(max_length=255, blank=True, null=True)
+    photo = models.ImageField(upload_to='industrial_visits/', blank=True, null=True)
 
     def __str__(self):
         return f"Visit to {self.name_of_industry} ({self.department.code})"
@@ -142,35 +85,10 @@ class Placement(ApprovalBaseModel):
     package = models.CharField(max_length=50) # e.g. "4.2 LPA"
     photo = models.ImageField(upload_to='placements/', blank=True, null=True)
     year = models.IntegerField(default=2026)
+    academic_year = models.CharField(max_length=20, default='2025-26', blank=True, null=True)
 
     def __str__(self):
         return f"{self.student_name} placed in {self.company_name} ({self.department.code})"
-
-class StudentAchievement(models.Model):
-    department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='student_achievements')
-    student_name = models.CharField(max_length=100)
-    achievement_details = models.TextField()
-    image = models.ImageField(upload_to='achievements/students/', blank=True, null=True)
-
-    def __str__(self):
-        return f"{self.student_name} Achievement ({self.department.code})"
-
-class FacultyAchievement(models.Model):
-    department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='faculty_achievements')
-    faculty_name = models.CharField(max_length=100)
-    achievement_details = models.TextField()
-    image = models.ImageField(upload_to='achievements/faculty/', blank=True, null=True)
-
-    def __str__(self):
-        return f"{self.faculty_name} Achievement ({self.department.code})"
-
-class GalleryImage(models.Model):
-    department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='gallery_images')
-    title = models.CharField(max_length=150, blank=True, null=True)
-    image = models.ImageField(upload_to='gallery/')
-
-    def __str__(self):
-        return f"Gallery image {self.id} ({self.department.code})"
 
 class Notice(models.Model):
     department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='notices', null=True, blank=True)
@@ -181,7 +99,7 @@ class Notice(models.Model):
     is_active = models.BooleanField(default=True)
 
     def __str__(self):
-        return f"{self.title} ({self.department.code})"
+        return f"{self.title} ({self.department.code if self.department else 'Global'})"
 
 class Download(models.Model):
     CATEGORY_CHOICES = [
@@ -195,7 +113,7 @@ class Download(models.Model):
     file = models.FileField(upload_to='downloads/')
 
     def __str__(self):
-        return f"{self.title} - {self.category} ({self.department.code})"
+        return f"{self.title} - {self.category} ({self.department.code if self.department else 'Global'})"
 
 class ContactMessage(models.Model):
     department = models.ForeignKey(Department, on_delete=models.SET_NULL, blank=True, null=True, related_name='contact_messages')
@@ -243,40 +161,55 @@ class ProgramOutcome(models.Model):
 
 class ExpertLecture(ApprovalBaseModel):
     department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='expert_lectures')
-    name_of_expert = models.CharField(max_length=150)
+    academic_year = models.CharField(max_length=20, default='2025-26', blank=True, null=True)
+    expert_name = models.CharField(max_length=150, default='Unknown')
+    expert_designation = models.CharField(max_length=150, blank=True, null=True)
+    expert_organization = models.CharField(max_length=255, blank=True, null=True)
+    expert_contact = models.CharField(max_length=50, blank=True, null=True)
+    expert_email = models.EmailField(blank=True, null=True)
     date_of_lecture = models.DateField()
     topic = models.CharField(max_length=255)
     year_semester = models.CharField(max_length=50)
     number_of_students_attended = models.IntegerField(default=0)
     name_of_coordinator = models.CharField(max_length=150)
     relevance_po_pso = models.CharField(max_length=255, blank=True, null=True)
+    photo = models.ImageField(upload_to='expert_lectures/', blank=True, null=True)
 
     def __str__(self):
-        return f"{self.topic} by {self.name_of_expert}"
+        return f"{self.topic} by {self.expert_name}"
 
 class ExtracurricularActivity(ApprovalBaseModel):
     department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='extracurricular_activities')
+    academic_year = models.CharField(max_length=20, default='2025-26', blank=True, null=True)
     date = models.DateField(null=True, blank=True)
     type_of_activity = models.CharField(max_length=255, default='Unknown')
     organizing_body = models.CharField(max_length=255, blank=True, null=True)
-    name_and_enrollno = models.TextField(blank=True, null=True)
+    participant_name = models.TextField(blank=True, null=True)
+    participant_enrollment_no = models.TextField(blank=True, null=True)
     award_prize = models.CharField(max_length=255, blank=True, null=True)
     relevance_po_pso = models.CharField(max_length=255, blank=True, null=True)
     student = models.ForeignKey(Student, on_delete=models.CASCADE, null=True, blank=True)
     award_prize_details = models.TextField(blank=True, null=True)
+    photo = models.ImageField(upload_to='extracurricular/', blank=True, null=True)
 
     def __str__(self):
-        return f"{self.type_of_activity} - {self.student.student_name}"
+        participant = self.participant_name or (self.student.name if self.student else 'Student')
+        return f"{self.type_of_activity} - {participant}"
 
 class CoCurricularActivity(ApprovalBaseModel):
     department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='cocurricular_activities')
+    academic_year = models.CharField(max_length=20, default='2025-26', blank=True, null=True)
     date = models.DateField(null=True, blank=True)
     type_of_activity = models.CharField(max_length=255, default='Unknown')
     organizing_body = models.CharField(max_length=255, blank=True, null=True)
-    name_and_enrollno = models.TextField(blank=True, null=True)
+    participant_name = models.TextField(blank=True, null=True)
+    participant_enrollment_no = models.TextField(blank=True, null=True)
     award_prize = models.CharField(max_length=255, blank=True, null=True)
     relevance_po_pso = models.CharField(max_length=255, blank=True, null=True)
+    photo = models.ImageField(upload_to='cocurricular/', blank=True, null=True)
 
+    def __str__(self):
+        return f"{self.type_of_activity} - {self.participant_name or 'Student'}"
 
 class DepartmentDocument(ApprovalBaseModel):
     DOC_TYPES = [
@@ -292,12 +225,12 @@ class DepartmentDocument(ApprovalBaseModel):
     def __str__(self):
         return f"{self.title} ({self.get_doc_type_display()}) - {self.department.code}"
 
-
 class DepartmentUpdate(ApprovalBaseModel):
     department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='updates')
     vision = models.TextField(blank=True, null=True)
     mission = models.TextField(blank=True, null=True)
     overview = models.TextField(blank=True, null=True)
+    established_year = models.CharField(max_length=4, blank=True, null=True)
     time_table_pdf = models.FileField(upload_to='departments/timetables/', blank=True, null=True)
     academic_calendar_pdf = models.FileField(upload_to='departments/calendars/', blank=True, null=True)
 
@@ -311,6 +244,72 @@ class DepartmentUpdate(ApprovalBaseModel):
             if self.vision: dept.vision = self.vision
             if self.mission: dept.mission = self.mission
             if self.overview: dept.overview = self.overview
+            if self.established_year: dept.established_year = self.established_year
             if self.time_table_pdf: dept.time_table_pdf = self.time_table_pdf
             if self.academic_calendar_pdf: dept.academic_calendar_pdf = self.academic_calendar_pdf
             dept.save()
+
+class AlumniTalk(ApprovalBaseModel):
+    department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='alumni_talks')
+    alumni_name = models.CharField(max_length=150)
+    passout_batch = models.CharField(max_length=50, blank=True, null=True)
+    designation_organization = models.CharField(max_length=255, blank=True, null=True)
+    date_of_talk = models.DateField(null=True, blank=True)
+    topic = models.CharField(max_length=255)
+    target_audience = models.CharField(max_length=100, blank=True, null=True)
+    number_of_students_attended = models.IntegerField(default=0)
+    name_of_coordinator = models.CharField(max_length=150, blank=True, null=True)
+    academic_year = models.CharField(max_length=20, default='2025-26')
+    relevance_po_pso = models.CharField(max_length=255, blank=True, null=True)
+    photo = models.ImageField(upload_to='alumni_talks/', blank=True, null=True)
+
+    class Meta:
+        ordering = ['-date_of_talk']
+
+    def __str__(self):
+        return f"{self.topic} by {self.alumni_name} ({self.department.code})"
+
+class AcademicTopper(ApprovalBaseModel):
+    department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='academic_toppers')
+    academic_year = models.CharField(max_length=20, default='2025-26')
+    exam_name = models.CharField(max_length=100, default='Summer 2026 Exam')
+    class_year = models.CharField(max_length=100) # e.g. "First Year", "Second Year (A)", "Third Year (B)"
+    rank = models.CharField(max_length=20, blank=True, null=True) # e.g. "I", "II", "III"
+    student_name = models.CharField(max_length=150)
+    percentage = models.CharField(max_length=20)
+    photo = models.ImageField(upload_to='toppers/', blank=True, null=True)
+
+    class Meta:
+        ordering = ['class_year', 'rank']
+
+    def __str__(self):
+        return f"{self.rank or '-'} - {self.student_name} ({self.percentage}%) - {self.class_year}"
+
+class MOU(ApprovalBaseModel):
+    department = models.ForeignKey(Department, on_delete=models.CASCADE, related_name='mous')
+    academic_year = models.CharField(max_length=20, default='2025-26')
+    company_name = models.CharField(max_length=255)
+    start_date = models.DateField(null=True, blank=True)
+    end_date = models.DateField(null=True, blank=True)
+    validity_duration = models.CharField(max_length=100, blank=True, null=True)
+    objective_scope = models.TextField(blank=True, null=True)
+
+    class Meta:
+        ordering = ['-start_date']
+
+    def __str__(self):
+        return f"MOU with {self.company_name} ({self.department.code})"
+
+
+class UploadedMedia(models.Model):
+    """Database-backed media fallback for read-only serverless hosting (e.g., Vercel)."""
+    name = models.CharField(max_length=500, unique=True, db_index=True)
+    content_type = models.CharField(max_length=120, default='application/octet-stream')
+    content = models.BinaryField()
+    size = models.IntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.name} ({self.size} bytes)"
+
+

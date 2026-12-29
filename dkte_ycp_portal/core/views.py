@@ -15,16 +15,13 @@ class CsrfExemptSessionAuthentication(SessionAuthentication):
         return  # Disable CSRF verification for API sessions
 
 from core.models import (
-    Department, Profile, Faculty, Laboratory, Notice, Download, Event, 
-    Workshop, Seminar, IndustrialVisit, Placement, GalleryImage, Newsletter, 
-    StudentAchievement, FacultyAchievement, ActivityLog, ContactMessage, ExpertLecture, CoCurricularActivity, ExtracurricularActivity, Student, DepartmentDocument, DepartmentUpdate
+    Department, Profile, Faculty, Notice, Download, IndustrialVisit, Placement, ActivityLog, ContactMessage, ExpertLecture, CoCurricularActivity, ExtracurricularActivity, Student, DepartmentDocument, DepartmentUpdate,
+    AlumniTalk, AcademicTopper, MOU
 )
 from core.serializers import (
-    UserSerializer, DepartmentSerializer, FacultySerializer, LaboratorySerializer, 
-    NoticeSerializer, DownloadSerializer, EventSerializer, WorkshopSerializer, 
-    SeminarSerializer, IndustrialVisitSerializer, PlacementSerializer, 
-    GalleryImageSerializer, NewsletterSerializer, StudentAchievementSerializer, 
-    FacultyAchievementSerializer, ActivityLogSerializer, ContactMessageSerializer, ExpertLectureSerializer, CoCurricularActivitySerializer, ExtracurricularActivitySerializer, StudentSerializer, DepartmentDocumentSerializer, DepartmentUpdateSerializer
+    UserSerializer, DepartmentSerializer, FacultySerializer, NoticeSerializer, DownloadSerializer, IndustrialVisitSerializer, PlacementSerializer, 
+    ActivityLogSerializer, ContactMessageSerializer, ExpertLectureSerializer, CoCurricularActivitySerializer, ExtracurricularActivitySerializer, StudentSerializer, DepartmentDocumentSerializer, DepartmentUpdateSerializer,
+    AlumniTalkSerializer, AcademicTopperSerializer, MOUSerializer
 )
 
 # Helper function to log activities
@@ -114,43 +111,43 @@ def get_department_detail(request, code):
     # Collect related items
     # If the user is an Editor/HOD of this department, show all (including pending). Otherwise, show only APPROVED.
     is_authorized = is_staff_for_dept(request.user, department.id) if request.user.is_authenticated else False
+    academic_year = request.query_params.get('academic_year')
     
     if is_authorized:
-        faculties = Faculty.objects.filter(department=department).order_by('-is_hod', 'name')
-        placements = Placement.objects.filter(department=department).order_by('-year', 'student_name')
-        events = Event.objects.filter(department=department).order_by('-date')
-        visits = IndustrialVisit.objects.filter(department=department).order_by('-date_of_visit')
+        faculties = Faculty.objects.select_related('department', 'created_by', 'approved_by').filter(department=department).order_by('-is_hod', 'name')
+        placements = Placement.objects.select_related('department', 'created_by', 'approved_by').filter(department=department).order_by('-year', 'student_name')
+        visits = IndustrialVisit.objects.select_related('department', 'created_by', 'approved_by').filter(department=department).order_by('-date_of_visit')
+        alumni_talks = AlumniTalk.objects.select_related('department', 'created_by', 'approved_by').filter(department=department).order_by('-date_of_talk')
+        toppers = AcademicTopper.objects.select_related('department', 'created_by', 'approved_by').filter(department=department).order_by('class_year', 'rank')
+        mous = MOU.objects.select_related('department', 'created_by', 'approved_by').filter(department=department).order_by('-start_date')
     else:
-        faculties = Faculty.objects.filter(department=department, status='APPROVED').order_by('-is_hod', 'name')
-        placements = Placement.objects.filter(department=department, status='APPROVED').order_by('-year', 'student_name')
-        events = Event.objects.filter(department=department).order_by('-date')
-        visits = IndustrialVisit.objects.filter(department=department, status='APPROVED').order_by('-date_of_visit')
+        faculties = Faculty.objects.select_related('department', 'created_by', 'approved_by').filter(department=department, status='APPROVED').order_by('-is_hod', 'name')
+        placements = Placement.objects.select_related('department', 'created_by', 'approved_by').filter(department=department, status='APPROVED').order_by('-year', 'student_name')
+        visits = IndustrialVisit.objects.select_related('department', 'created_by', 'approved_by').filter(department=department, status='APPROVED').order_by('-date_of_visit')
+        alumni_talks = AlumniTalk.objects.select_related('department', 'created_by', 'approved_by').filter(department=department, status='APPROVED').order_by('-date_of_talk')
+        toppers = AcademicTopper.objects.select_related('department', 'created_by', 'approved_by').filter(department=department, status='APPROVED').order_by('class_year', 'rank')
+        mous = MOU.objects.select_related('department', 'created_by', 'approved_by').filter(department=department, status='APPROVED').order_by('-start_date')
 
-    labs = Laboratory.objects.filter(department=department)
-    notices = Notice.objects.filter(department=department, is_active=True).order_by('-date')
-    gallery = GalleryImage.objects.filter(department=department)
-    downloads = Download.objects.filter(department=department)
-    newsletters = Newsletter.objects.filter(department=department, status='APPROVED').order_by('-publish_date')
-    workshops = Workshop.objects.filter(department=department).order_by('-date')
-    seminars = Seminar.objects.filter(department=department).order_by('-date')
-    student_achievements = StudentAchievement.objects.filter(department=department)
-    faculty_achievements = FacultyAchievement.objects.filter(department=department)
+    if academic_year:
+        placements = placements.filter(academic_year=academic_year)
+        visits = visits.filter(academic_year=academic_year)
+        alumni_talks = alumni_talks.filter(academic_year=academic_year)
+        toppers = toppers.filter(academic_year=academic_year)
+        mous = mous.filter(academic_year=academic_year)
+
+    notices = Notice.objects.select_related('department').filter(department=department, is_active=True).order_by('-date')
+    downloads = Download.objects.select_related('department').filter(department=department)
 
     return Response({
         "department": serializer.data,
         "faculties": FacultySerializer(faculties, many=True).data,
-        "labs": LaboratorySerializer(labs, many=True).data,
-        "events": EventSerializer(events, many=True).data,
         "notices": NoticeSerializer(notices, many=True).data,
         "placements": PlacementSerializer(placements, many=True).data,
         "visits": IndustrialVisitSerializer(visits, many=True).data,
-        "gallery": GalleryImageSerializer(gallery, many=True).data,
         "downloads": DownloadSerializer(downloads, many=True).data,
-        "newsletters": NewsletterSerializer(newsletters, many=True).data,
-        "workshops": WorkshopSerializer(workshops, many=True).data,
-        "seminars": SeminarSerializer(seminars, many=True).data,
-        "student_achievements": StudentAchievementSerializer(student_achievements, many=True).data,
-        "faculty_achievements": FacultyAchievementSerializer(faculty_achievements, many=True).data,
+        "alumni_talks": AlumniTalkSerializer(alumni_talks, many=True).data,
+        "toppers": AcademicTopperSerializer(toppers, many=True).data,
+        "mous": MOUSerializer(mous, many=True).data,
     })
 
 # Submit Contact Message
@@ -163,20 +160,7 @@ def submit_contact(request):
         return Response({"message": "Message submitted successfully!"}, status=status.HTTP_201_CREATED)
     return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-# Public Newsletter search / list
-@api_view(['GET'])
-@permission_classes([AllowAny])
-def public_newsletters(request):
-    query = request.query_params.get('search', '')
-    newsletters = Newsletter.objects.filter(status='APPROVED').order_by('-publish_date')
-    if query:
-        newsletters = newsletters.filter(
-            Q(title__icontains=query) | 
-            Q(description__icontains=query) | 
-            Q(department__name__icontains=query)
-        )
-    serializer = NewsletterSerializer(newsletters, many=True)
-    return Response(serializer.data)
+
 
 # ==========================================
 # STAFF & ADMIN CRUD ENDPOINTS (Unified)
@@ -195,26 +179,44 @@ def add_department_item(request, dept_id, model_type):
     # Resolve serializer by model_type
     serializers_map = {
         'faculty': FacultySerializer,
-        'labs': LaboratorySerializer,
-        'events': EventSerializer,
-        'workshops': WorkshopSerializer,
-        'seminars': SeminarSerializer,
+        'faculties': FacultySerializer,
         'visits': IndustrialVisitSerializer,
+        'industrial-visits': IndustrialVisitSerializer,
+        'industrial_visits': IndustrialVisitSerializer,
         'placements': PlacementSerializer,
-        'gallery': GalleryImageSerializer,
+        'placement': PlacementSerializer,
         'notices': NoticeSerializer,
+        'notice': NoticeSerializer,
         'downloads': DownloadSerializer,
-        'student_achievements': StudentAchievementSerializer,
-        'faculty_achievements': FacultyAchievementSerializer,
-        'newsletters': NewsletterSerializer,
+        'download': DownloadSerializer,
+        'alumni_talk': AlumniTalkSerializer,
+        'alumni_talks': AlumniTalkSerializer,
+        'alumni-talks': AlumniTalkSerializer,
+        'topper': AcademicTopperSerializer,
+        'toppers': AcademicTopperSerializer,
+        'academic-toppers': AcademicTopperSerializer,
+        'academic_toppers': AcademicTopperSerializer,
+        'mou': MOUSerializer,
+        'mous': MOUSerializer,
+        'expert-lectures': ExpertLectureSerializer,
+        'expert_lectures': ExpertLectureSerializer,
+        'expert_lecture': ExpertLectureSerializer,
+        'cocurricular': CoCurricularActivitySerializer,
+        'cocurricular-activities': CoCurricularActivitySerializer,
+        'cocurricular_activities': CoCurricularActivitySerializer,
+        'extracurricular': ExtracurricularActivitySerializer,
+        'extracurricular-activities': ExtracurricularActivitySerializer,
+        'extracurricular_activities': ExtracurricularActivitySerializer,
+        'department-updates': DepartmentUpdateSerializer,
+        'department_updates': DepartmentUpdateSerializer,
+        'department-documents': DepartmentDocumentSerializer,
+        'department_documents': DepartmentDocumentSerializer,
+        'students': StudentSerializer,
+        'student': StudentSerializer,
     }
 
     if model_type not in serializers_map:
         return Response({"error": "Invalid resource type"}, status=status.HTTP_400_BAD_REQUEST)
-
-    # Force pending status for newsletters created by staff
-    if model_type == 'newsletters' and not is_super_admin(request.user):
-        data['status'] = 'PENDING'
 
     serializer_class = serializers_map[model_type]
     serializer = serializer_class(data=data)
@@ -231,29 +233,54 @@ def add_department_item(request, dept_id, model_type):
 def manage_department_item(request, model_type, item_id):
     models_map = {
         'faculty': (Faculty, FacultySerializer),
-        'labs': (Laboratory, LaboratorySerializer),
-        'events': (Event, EventSerializer),
-        'workshops': (Workshop, WorkshopSerializer),
-        'seminars': (Seminar, SeminarSerializer),
+        'faculties': (Faculty, FacultySerializer),
         'visits': (IndustrialVisit, IndustrialVisitSerializer),
+        'industrial-visits': (IndustrialVisit, IndustrialVisitSerializer),
+        'industrial_visits': (IndustrialVisit, IndustrialVisitSerializer),
         'placements': (Placement, PlacementSerializer),
-        'gallery': (GalleryImage, GalleryImageSerializer),
+        'placement': (Placement, PlacementSerializer),
         'notices': (Notice, NoticeSerializer),
+        'notice': (Notice, NoticeSerializer),
         'downloads': (Download, DownloadSerializer),
-        'student_achievements': (StudentAchievement, StudentAchievementSerializer),
-        'faculty_achievements': (FacultyAchievement, FacultyAchievementSerializer),
-        'newsletters': (Newsletter, NewsletterSerializer),
+        'download': (Download, DownloadSerializer),
+        'alumni_talk': (AlumniTalk, AlumniTalkSerializer),
+        'alumni_talks': (AlumniTalk, AlumniTalkSerializer),
+        'alumni-talks': (AlumniTalk, AlumniTalkSerializer),
+        'topper': (AcademicTopper, AcademicTopperSerializer),
+        'toppers': (AcademicTopper, AcademicTopperSerializer),
+        'academic-toppers': (AcademicTopper, AcademicTopperSerializer),
+        'academic_toppers': (AcademicTopper, AcademicTopperSerializer),
+        'mou': (MOU, MOUSerializer),
+        'mous': (MOU, MOUSerializer),
+        'expert-lectures': (ExpertLecture, ExpertLectureSerializer),
+        'expert_lectures': (ExpertLecture, ExpertLectureSerializer),
+        'expert_lecture': (ExpertLecture, ExpertLectureSerializer),
+        'cocurricular': (CoCurricularActivity, CoCurricularActivitySerializer),
+        'cocurricular-activities': (CoCurricularActivity, CoCurricularActivitySerializer),
+        'cocurricular_activities': (CoCurricularActivity, CoCurricularActivitySerializer),
+        'extracurricular': (ExtracurricularActivity, ExtracurricularActivitySerializer),
+        'extracurricular-activities': (ExtracurricularActivity, ExtracurricularActivitySerializer),
+        'extracurricular_activities': (ExtracurricularActivity, ExtracurricularActivitySerializer),
+        'department-updates': (DepartmentUpdate, DepartmentUpdateSerializer),
+        'department_updates': (DepartmentUpdate, DepartmentUpdateSerializer),
+        'department-documents': (DepartmentDocument, DepartmentDocumentSerializer),
+        'department_documents': (DepartmentDocument, DepartmentDocumentSerializer),
+        'students': (Student, StudentSerializer),
+        'student': (Student, StudentSerializer),
     }
 
-    if model_type not in models_map:
-        return Response({"error": "Invalid resource type"}, status=status.HTTP_400_BAD_REQUEST)
+    if model_type not in models_map or not models_map[model_type]:
+        return Response({"error": "Invalid or unsupported resource type"}, status=status.HTTP_400_BAD_REQUEST)
 
     model_class, serializer_class = models_map[model_type]
     obj = get_object_or_404(model_class, id=item_id)
     
     # Check permission
-    if not is_staff_for_dept(request.user, obj.department.id):
-        return Response({"error": "Unauthorized to edit this department's data."}, status=status.HTTP_430_FORBIDDEN or status.HTTP_403_FORBIDDEN)
+    dept_id = obj.department.id if getattr(obj, 'department', None) else None
+    if dept_id and not is_staff_for_dept(request.user, dept_id):
+        return Response({"error": "Unauthorized to edit this department's data."}, status=status.HTTP_403_FORBIDDEN)
+    if not dept_id and not is_super_admin(request.user):
+        return Response({"error": "Super Admin access required."}, status=status.HTTP_403_FORBIDDEN)
 
     if request.method == 'DELETE':
         log_user_action(request.user, f"Deleted {model_type} item: {str(obj)}")
@@ -264,9 +291,7 @@ def manage_department_item(request, model_type, item_id):
         data = request.data.copy()
         data['department'] = obj.department.id
         
-        # Newsletters edited by staff go back to pending unless edited by super admin
-        if model_type == 'newsletters' and not is_super_admin(request.user):
-            data['status'] = 'PENDING'
+        
 
         # Allow partial updates
         serializer = serializer_class(obj, data=data, partial=True)
@@ -277,57 +302,37 @@ def manage_department_item(request, model_type, item_id):
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 # Update Department overview / Vision / Mission
-@api_view(['PUT'])
+@api_view(['PUT', 'POST'])
 @parser_classes([MultiPartParser, FormParser])
 def update_department_details(request, dept_id):
     if not is_staff_for_dept(request.user, dept_id):
         return Response({"error": "Unauthorized."}, status=status.HTTP_403_FORBIDDEN)
     
     dept = get_object_or_404(Department, id=dept_id)
-    serializer = DepartmentSerializer(dept, data=request.data, partial=True)
-    if serializer.is_valid():
-        serializer.save()
-        log_user_action(request.user, f"Updated department info for {dept.code}")
-        return Response(serializer.data, status=status.HTTP_200_OK)
-    return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    
+    if request.user.profile.role == 'EDITOR':
+        from .serializers import DepartmentUpdateSerializer
+        serializer = DepartmentUpdateSerializer(data=request.data, partial=True)
+        if serializer.is_valid():
+            serializer.save(department=dept, created_by=request.user, status='PENDING_HOD')
+            log_user_action(request.user, f"Requested department update for {dept.code}")
+            return Response(serializer.data, status=status.HTTP_201_CREATED)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    else:
+        serializer = DepartmentSerializer(dept, data=request.data, partial=True)
+        if serializer.is_valid():
+            serializer.save()
+            log_user_action(request.user, f"Updated department info for {dept.code}")
+            return Response(serializer.data, status=status.HTTP_200_OK)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 # ==========================================
 # SUPER ADMIN SPECIFIC APIS
 # ==========================================
 
-# Super Admin Newsletter Approvals
-@api_view(['GET'])
-def get_pending_newsletters(request):
-    if not is_super_admin(request.user):
-        return Response({"error": "Super Admin access required."}, status=status.HTTP_403_FORBIDDEN)
-    
-    newsletters = Newsletter.objects.filter(status='PENDING').order_by('-publish_date')
-    serializer = NewsletterSerializer(newsletters, many=True)
-    return Response(serializer.data)
+# Super Admin Approvals
 
-@api_view(['POST'])
-def review_newsletter(request, nl_id):
-    if not is_super_admin(request.user):
-        return Response({"error": "Super Admin access required."}, status=status.HTTP_403_FORBIDDEN)
-    
-    newsletter = get_object_or_404(Newsletter, id=nl_id)
-    review_action = request.data.get('action') # 'APPROVE' or 'REJECT'
-    
-    if review_action == 'APPROVE':
-        newsletter.status = 'APPROVED'
-        newsletter.publish_date = timezone.now().date()
-        newsletter.save()
-        log_user_action(request.user, f"Approved newsletter: {newsletter.title}")
-        return Response({"message": "Newsletter approved and published!"})
-    elif review_action == 'REJECT':
-        newsletter.status = 'REJECTED'
-        newsletter.save()
-        log_user_action(request.user, f"Rejected newsletter: {newsletter.title}")
-        return Response({"message": "Newsletter rejected."})
-    else:
-        return Response({"error": "Invalid action. Use 'APPROVE' or 'REJECT'"}, status=status.HTTP_400_BAD_REQUEST)
 
-# Super Admin Dashboard / Analytics API
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def get_admin_dashboard_stats(request):
@@ -335,40 +340,53 @@ def get_admin_dashboard_stats(request):
         return Response({"error": "Super Admin access required."}, status=status.HTTP_403_FORBIDDEN)
     
     # 1. Broad counts
+    total_depts = Department.objects.count()
+    total_fac = Faculty.objects.count()
     stats = {
-        "total_departments": Department.objects.count(),
-        "total_faculty": Faculty.objects.count(),
-        "total_newsletters": Newsletter.objects.count(),
-        "total_published_newsletters": Newsletter.objects.filter(status='APPROVED').count(),
-        "total_pending_newsletters": Newsletter.objects.filter(status='PENDING').count(),
-        "total_events": Event.objects.count(),
+        "total_departments": total_depts,
+        "departments_count": total_depts,
+        "total_faculty": total_fac,
+        "total_faculty_count": total_fac,
         "total_notices": Notice.objects.count(),
         "total_expert_lectures": ExpertLecture.objects.filter(status='APPROVED').count(),
         "total_industrial_visits": IndustrialVisit.objects.filter(status='APPROVED').count(),
-        "total_cocurricular": CoCurricularActivity.objects.filter(status='APPROVED').count() if hasattr(CoCurricularActivity, 'status') else CoCurricularActivity.objects.count(),
-        "total_extracurricular": ExtracurricularActivity.objects.filter(status='APPROVED').count() if hasattr(ExtracurricularActivity, 'status') else ExtracurricularActivity.objects.count(),
+        "total_cocurricular": CoCurricularActivity.objects.filter(status='APPROVED').count(),
+        "total_extracurricular": ExtracurricularActivity.objects.filter(status='APPROVED').count(),
         "total_placements": Placement.objects.count(),
-        "total_students": Student.objects.count()
+        "total_students": Student.objects.count(),
     }
     
     # 2. Activity Logs (recent 15)
-    logs = ActivityLog.objects.order_by('-timestamp')[:15]
+    logs = ActivityLog.objects.select_related('user').order_by('-timestamp')[:15]
     stats['recent_activities'] = ActivityLogSerializer(logs, many=True).data
 
-    # 3. Department-wise stats for charts
+    # 3. Department-wise stats for charts (OPTIMIZED to O(1) queries instead of O(N))
+    fac_counts = {item['department']: item['count'] for item in Faculty.objects.values('department').annotate(count=Count('id'))}
+    plc_counts = {item['department']: item['count'] for item in Placement.objects.values('department').annotate(count=Count('id'))}
+    el_counts = {item['department']: item['count'] for item in ExpertLecture.objects.filter(status='APPROVED').values('department').annotate(count=Count('id'))}
+    iv_counts = {item['department']: item['count'] for item in IndustrialVisit.objects.filter(status='APPROVED').values('department').annotate(count=Count('id'))}
+    co_counts = {item['department']: item['count'] for item in CoCurricularActivity.objects.filter(status='APPROVED').values('department').annotate(count=Count('id'))}
+    ex_counts = {item['department']: item['count'] for item in ExtracurricularActivity.objects.filter(status='APPROVED').values('department').annotate(count=Count('id'))}
+    stu_counts = {item['department']: item['count'] for item in Student.objects.values('department').annotate(count=Count('id'))}
+    
     departments = Department.objects.all()
     dept_stats = []
     for dept in departments:
+        fac_c = fac_counts.get(dept.id, 0)
+        el_c = el_counts.get(dept.id, 0)
+        iv_c = iv_counts.get(dept.id, 0)
+        co_c = co_counts.get(dept.id, 0)
+        ex_c = ex_counts.get(dept.id, 0)
         dept_stats.append({
             "name": dept.name,
             "code": dept.code,
-            "faculties_count": Faculty.objects.filter(department=dept).count(),
-            "newsletters_count": Newsletter.objects.filter(department=dept, status='APPROVED').count(),
-            "events_count": Event.objects.filter(department=dept).count(),
-            "placements_count": Placement.objects.filter(department=dept).count(),
-            "expert_lectures_count": ExpertLecture.objects.filter(department=dept, status='APPROVED').count(),
-            "industrial_visits_count": IndustrialVisit.objects.filter(department=dept, status='APPROVED').count(),
-            "students_count": Student.objects.filter(department=dept).count()
+            "faculties_count": fac_c,
+            "faculty_count": fac_c,
+            "placements_count": plc_counts.get(dept.id, 0),
+            "expert_lectures_count": el_c,
+            "industrial_visits_count": iv_c,
+            "events_count": el_c + iv_c + co_c + ex_c,
+            "students_count": stu_counts.get(dept.id, 0)
         })
     stats['department_wise_stats'] = dept_stats
 
@@ -459,12 +477,16 @@ def admin_manage_staff(request, staff_id=None):
             user.set_password(password)
         user.save()
 
-        if dept_id is not None:
+        role = request.data.get('role')
+        if dept_id is not None or role:
             profile = user.profile
-            if str(dept_id).strip() == "":
-                profile.department = None
-            else:
-                profile.department = get_object_or_404(Department, id=dept_id)
+            if dept_id is not None:
+                if str(dept_id).strip() == "":
+                    profile.department = None
+                else:
+                    profile.department = get_object_or_404(Department, id=dept_id)
+            if role:
+                profile.role = role
             profile.save()
 
         log_user_action(request.user, f"Modified staff account '{user.username}'")
@@ -506,12 +528,10 @@ def backup_database(request):
     # We will bundle key data in a JSON structure
     backup_data = {
         "departments": DepartmentSerializer(Department.objects.all(), many=True).data,
-        "faculty": FacultySerializer(Faculty.objects.all(), many=True).data,
-        "newsletters": NewsletterSerializer(Newsletter.objects.all(), many=True).data,
-        "events": EventSerializer(Event.objects.all(), many=True).data,
+        "faculty": FacultySerializer(Faculty.objects.select_related('department', 'created_by', 'approved_by').all(), many=True).data,
         "notices": NoticeSerializer(Notice.objects.all(), many=True).data,
-        "placements": PlacementSerializer(Placement.objects.all(), many=True).data,
-        "activities": ActivityLogSerializer(ActivityLog.objects.order_by('-timestamp')[:50], many=True).data,
+        "placements": PlacementSerializer(Placement.objects.select_related('department', 'created_by', 'approved_by').all(), many=True).data,
+        "activities": ActivityLogSerializer(ActivityLog.objects.select_related('user').order_by('-timestamp')[:50], many=True).data,
         "backup_date": timezone.now().strftime("%Y-%m-%d %H:%M:%S")
     }
     
@@ -542,10 +562,13 @@ class BaseApprovalViewSet(viewsets.ModelViewSet):
         
         status_param = self.request.query_params.get('status')
         dept_param = self.request.query_params.get('department')
+        year_param = self.request.query_params.get('academic_year')
         
         if not user.is_authenticated or not hasattr(user, 'profile'):
             qs = qs.filter(status='APPROVED')
             if dept_param: qs = qs.filter(department_id=dept_param)
+            if year_param and hasattr(self.queryset.model, 'academic_year'):
+                qs = qs.filter(academic_year=year_param)
             return qs.order_by('-id')
             
         if user.profile.role not in ['MAIN_ADMIN', 'PRINCIPAL', 'OFFICE_DEAN']:
@@ -553,20 +576,26 @@ class BaseApprovalViewSet(viewsets.ModelViewSet):
             
         if status_param: qs = qs.filter(status=status_param)
         if dept_param: qs = qs.filter(department_id=dept_param)
+        if year_param and hasattr(self.queryset.model, 'academic_year'):
+            qs = qs.filter(academic_year=year_param)
             
         return qs.order_by('-id')
 
     def perform_create(self, serializer):
+        user_role = getattr(getattr(self.request.user, 'profile', None), 'role', None)
+        initial_status = 'APPROVED' if user_role in ['HOD', 'MAIN_ADMIN', 'PRINCIPAL'] else 'PENDING_HOD'
+        approved_by_user = self.request.user if initial_status == 'APPROVED' else None
         serializer.save(
             created_by=self.request.user,
             department=get_target_department(self.request),
-            status='PENDING_HOD'
+            status=initial_status,
+            approved_by=approved_by_user
         )
 
     @action(detail=False, methods=['post'], parser_classes=[MultiPartParser, FormParser])
     def upload_csv(self, request):
-        if request.user.profile.role != 'EDITOR':
-            return Response({'error': 'Only EDITOR can upload data'}, status=403)
+        if request.user.profile.role not in ['EDITOR', 'HOD', 'MAIN_ADMIN', 'PRINCIPAL', 'OFFICE_DEAN']:
+            return Response({'error': 'Unauthorized to upload data'}, status=403)
             
         file_obj = request.FILES.get('file')
         if not file_obj or not file_obj.name.endswith('.csv'):
@@ -574,29 +603,49 @@ class BaseApprovalViewSet(viewsets.ModelViewSet):
             
         import csv
         import io
+        from datetime import datetime
         
+        date_fields = {'date_of_lecture', 'date_of_visit', 'date', 'date_of_talk', 'start_date', 'end_date'}
+        target_dept = get_target_department(request)
+        user_role = getattr(getattr(request.user, 'profile', None), 'role', None)
+        initial_status = 'APPROVED' if user_role in ['HOD', 'MAIN_ADMIN', 'PRINCIPAL'] else 'PENDING_HOD'
+        approved_by_user = request.user if initial_status == 'APPROVED' else None
+
         try:
             decoded_file = file_obj.read().decode('utf-8-sig', errors='ignore')
             reader = csv.DictReader(io.StringIO(decoded_file))
             
             count = 0
             for row in reader:
-                cleaned_row = {k.strip('﻿').strip(): v.strip() for k, v in row.items() if k}
-                cleaned_row['department'] = get_target_department(request).id
-                
+                cleaned_row = {k.strip('\ufeff').strip(): (v.strip() if v is not None else '') for k, v in row.items() if k}
                 if not any(cleaned_row.values()):
                     continue
-                    
+
+                for df in date_fields:
+                    if df in cleaned_row:
+                        val = cleaned_row[df]
+                        if not val:
+                            cleaned_row[df] = None
+                        else:
+                            for fmt in ('%Y-%m-%d', '%d-%b-%Y', '%d-%m-%Y', '%d/%m/%Y'):
+                                try:
+                                    cleaned_row[df] = datetime.strptime(val, fmt).date().isoformat()
+                                    break
+                                except ValueError:
+                                    continue
+
+                cleaned_row['department'] = target_dept.id
                 serializer = self.get_serializer(data=cleaned_row)
                 if serializer.is_valid():
                     if hasattr(self.queryset.model, 'status'):
                         serializer.save(
                             created_by=request.user,
-                            department=get_target_department(request),
-                            status='PENDING_HOD'
+                            department=target_dept,
+                            status=initial_status,
+                            approved_by=approved_by_user
                         )
                     else:
-                        serializer.save(department=get_target_department(request))
+                        serializer.save(department=target_dept)
                     count += 1
                 else:
                     print("CSV Row Error:", serializer.errors)
@@ -625,11 +674,11 @@ class BaseApprovalViewSet(viewsets.ModelViewSet):
         return Response({'status': 'Rejected'})
 
 class FacultyViewSet(BaseApprovalViewSet):
-    queryset = Faculty.objects.all()
+    queryset = Faculty.objects.select_related('department', 'created_by', 'approved_by').all()
     serializer_class = FacultySerializer
 
 class PlacementViewSet(BaseApprovalViewSet):
-    queryset = Placement.objects.all()
+    queryset = Placement.objects.select_related('department', 'created_by', 'approved_by').all()
     serializer_class = PlacementSerializer
 
 
@@ -637,203 +686,37 @@ class PlacementViewSet(BaseApprovalViewSet):
 
 
 class ExpertLectureViewSet(BaseApprovalViewSet):
-    queryset = ExpertLecture.objects.all()
+    queryset = ExpertLecture.objects.select_related('department', 'created_by', 'approved_by').all()
     serializer_class = ExpertLectureSerializer
-
-    @action(detail=False, methods=['post'], parser_classes=[MultiPartParser, FormParser])
-    def upload_csv(self, request):
-        if request.user.profile.role not in ['EDITOR', 'MAIN_ADMIN', 'PRINCIPAL', 'OFFICE_DEAN', 'HOD']:
-            return Response({'error': 'Unauthorized to upload data'}, status=403)
-            
-        file_obj = request.FILES.get('file')
-        if not file_obj or not file_obj.name.endswith('.csv'):
-            return Response({'error': 'Please provide a valid CSV file'}, status=400)
-            
-        import csv
-        import io
-        from datetime import datetime
-        
-        try:
-            decoded_file = file_obj.read().decode('utf-8-sig')
-            io_string = io.StringIO(decoded_file)
-            reader = csv.reader(io_string)
-            next(reader, None) # skip header
-            
-            count = 0
-            for row in reader:
-                if len(row) < 5: continue
-                
-                # Parse date if possible
-                date_str = row[2].strip()
-                date_obj = None
-                if date_str:
-                    try:
-                        date_obj = datetime.strptime(date_str, '%d-%b-%Y').date()
-                    except ValueError:
-                        try:
-                            date_obj = datetime.strptime(date_str, '%Y-%m-%d').date()
-                        except ValueError:
-                            pass
-                
-                beneficiaries = 0
-                try:
-                    beneficiaries = int(row[3].strip())
-                except ValueError:
-                    pass
-
-                ExpertLecture.objects.create(
-                    department=get_target_department(request),
-                    created_by=request.user,
-                    status='PENDING_HOD',
-                    topic=row[0].strip() if len(row) > 0 else 'Unknown',
-                    name_of_expert=row[1].strip() if len(row) > 1 else 'Unknown',
-                    date_of_lecture=date_obj or datetime.now().date(),
-                    number_of_students_attended=beneficiaries,
-                    relevance_po_pso=row[4].strip() if len(row) > 4 else '',
-                    year_semester='Unknown',
-                    name_of_coordinator='Unknown'
-                )
-                count += 1
-            return Response({'status': 'success', 'count': count})
-        except Exception as e:
-            return Response({'error': str(e)}, status=400)
 
 
 class IndustrialVisitViewSet(BaseApprovalViewSet):
-    queryset = IndustrialVisit.objects.all()
+    queryset = IndustrialVisit.objects.select_related('department', 'created_by', 'approved_by').all()
     serializer_class = IndustrialVisitSerializer
-
-    @action(detail=False, methods=['post'], parser_classes=[MultiPartParser, FormParser])
-    def upload_csv(self, request):
-        if request.user.profile.role not in ['EDITOR', 'MAIN_ADMIN', 'PRINCIPAL', 'OFFICE_DEAN', 'HOD']:
-            return Response({'error': 'Unauthorized to upload data'}, status=403)
-            
-        file_obj = request.FILES.get('file')
-        if not file_obj or not file_obj.name.endswith('.csv'):
-            return Response({'error': 'Please provide a valid CSV file'}, status=400)
-            
-        import csv
-        import io
-        from datetime import datetime
-        
-        try:
-            decoded_file = file_obj.read().decode('utf-8-sig')
-            io_string = io.StringIO(decoded_file)
-            reader = csv.reader(io_string)
-            next(reader, None) # skip header
-            
-            count = 0
-            for row in reader:
-                if len(row) < 7: continue
-                
-                # Parse date if possible
-                date_str = row[1].strip()
-                date_obj = None
-                if date_str:
-                    try:
-                        date_obj = datetime.strptime(date_str, '%d-%b-%Y').date()
-                    except ValueError:
-                        try:
-                            date_obj = datetime.strptime(date_str, '%Y-%m-%d').date()
-                        except ValueError:
-                            pass
-
-                beneficiaries = 0
-                try:
-                    beneficiaries = int(row[5].strip())
-                except ValueError:
-                    pass
-
-                IndustrialVisit.objects.create(
-                    department=get_target_department(request),
-                    created_by=request.user,
-                    status='PENDING_HOD',
-                    date_of_visit=date_obj or datetime.now().date(),
-                    year_semester=row[2].strip() if len(row) > 2 else '',
-                    name_of_industry=row[3].strip() if len(row) > 3 else 'Unknown',
-                    name_of_coordinator=row[4].strip() if len(row) > 4 else '',
-                    no_of_beneficiary=beneficiaries,
-                    relevant_to_course=row[6].strip() if len(row) > 6 else '',
-                    mapping_po_pso=row[7].strip() if len(row) > 7 else ''
-                )
-                count += 1
-            return Response({'status': 'success', 'count': count})
-        except Exception as e:
-            return Response({'error': str(e)}, status=400)
 
 
 class CoCurricularActivityViewSet(BaseApprovalViewSet):
-    queryset = CoCurricularActivity.objects.all()
+    queryset = CoCurricularActivity.objects.select_related('department', 'created_by', 'approved_by').all()
     serializer_class = CoCurricularActivitySerializer
 
 class ExtracurricularActivityViewSet(BaseApprovalViewSet):
-    queryset = ExtracurricularActivity.objects.all()
+    queryset = ExtracurricularActivity.objects.select_related('department', 'created_by', 'approved_by').all()
     serializer_class = ExtracurricularActivitySerializer
-
-    @action(detail=False, methods=['post'], parser_classes=[MultiPartParser, FormParser])
-    def upload_csv(self, request):
-        if request.user.profile.role not in ['EDITOR', 'MAIN_ADMIN', 'PRINCIPAL', 'OFFICE_DEAN', 'HOD']:
-            return Response({'error': 'Unauthorized to upload data'}, status=403)
-            
-        file_obj = request.FILES.get('file')
-        if not file_obj or not file_obj.name.endswith('.csv'):
-            return Response({'error': 'Please provide a valid CSV file'}, status=400)
-            
-        import csv
-        import io
-        from datetime import datetime
-        
-        try:
-            decoded_file = file_obj.read().decode('utf-8-sig')
-            io_string = io.StringIO(decoded_file)
-            reader = csv.reader(io_string)
-            next(reader, None) # skip header
-            
-            count = 0
-            for row in reader:
-                if len(row) < 6: continue
-                
-                # Parse date if possible
-                date_str = row[1].strip()
-                date_obj = None
-                if date_str:
-                    try:
-                        date_obj = datetime.strptime(date_str, '%d-%b-%Y').date()
-                    except ValueError:
-                        try:
-                            date_obj = datetime.strptime(date_str, '%Y-%m-%d').date()
-                        except ValueError:
-                            pass
-
-                ExtracurricularActivity.objects.create(
-                    department=get_target_department(request),
-                    created_by=request.user,
-                    status='PENDING_HOD',
-                    date=date_obj or datetime.now().date(),
-                    type_of_activity=row[2].strip() if len(row) > 2 else 'Unknown',
-                    organizing_body=row[3].strip() if len(row) > 3 else '',
-                    name_and_enrollno=row[4].strip() if len(row) > 4 else '',
-                    award_prize=row[5].strip() if len(row) > 5 else '',
-                    relevance_po_pso=row[6].strip() if len(row) > 6 else ''
-                )
-                count += 1
-            return Response({'status': 'success', 'count': count})
-        except Exception as e:
-            return Response({'error': str(e)}, status=400)
 
 
 class DepartmentDocumentViewSet(BaseApprovalViewSet):
-    queryset = DepartmentDocument.objects.all()
+    queryset = DepartmentDocument.objects.select_related('department', 'created_by', 'approved_by').all()
     serializer_class = DepartmentDocumentSerializer
 
 class DepartmentUpdateViewSet(BaseApprovalViewSet):
-    queryset = DepartmentUpdate.objects.all()
+    queryset = DepartmentUpdate.objects.select_related('department', 'created_by', 'approved_by').all()
     serializer_class = DepartmentUpdateSerializer
 
 import csv
 import io
 
 class StudentViewSet(viewsets.ModelViewSet):
+    queryset = Student.objects.select_related('department').all()
     serializer_class = StudentSerializer
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     
@@ -859,20 +742,28 @@ class StudentViewSet(viewsets.ModelViewSet):
             class_name_from_form = request.data.get('class_name', '')
             
             for row in reader:
-                enroll_no = row.get('Enrollment Number', row.get('enroll_no', row.get('PRN', '')))
-                name = row.get('Name', row.get('name', row.get('Student Name', '')))
+                enroll_no = row.get('Enrollment Number', row.get('enroll_no', row.get('PRN', ''))).strip()
+                name = row.get('Name', row.get('name', row.get('Student Name', ''))).strip()
                 if not enroll_no or not name: continue
                 
-                csv_class = row.get('Class', row.get('class_name', ''))
+                csv_class = row.get('Class', row.get('class_name', '')).strip()
                 final_class = class_name_from_form if class_name_from_form else csv_class
+                roll_raw = row.get('Roll No', row.get('roll_no', '0')).strip()
+                try:
+                    roll_val = int(roll_raw) if roll_raw else 0
+                except ValueError:
+                    roll_val = 0
                 
                 Student.objects.update_or_create(
                     enroll_no=enroll_no,
+                    department=dept,
                     defaults={
-                        'department': dept,
                         'name': name,
-                        'class_name': final_class,
-                        'contact_no': row.get('Phone', row.get('phone', '')),
+                        'roll_no': roll_val,
+                        'class_name': final_class or 'FY',
+                        'address': row.get('Address', row.get('address', '')).strip(),
+                        'contact_no': row.get('Phone', row.get('phone', row.get('contact_no', ''))).strip(),
+                        'parents_no': row.get('Parents No', row.get('parents_no', '')).strip(),
                     }
                 )
                 created_count += 1
@@ -891,7 +782,7 @@ class StudentViewSet(viewsets.ModelViewSet):
         
     def get_queryset(self):
         user = self.request.user
-        qs = Student.objects.all()
+        qs = Student.objects.select_related('department').all()
         dept_param = self.request.query_params.get('department')
         class_param = self.request.query_params.get('class_name')
         
@@ -913,14 +804,25 @@ class StudentViewSet(viewsets.ModelViewSet):
             department=get_target_department(self.request)
         )
 
+class AlumniTalkViewSet(BaseApprovalViewSet):
+    queryset = AlumniTalk.objects.select_related('department', 'created_by', 'approved_by').all()
+    serializer_class = AlumniTalkSerializer
+
+class AcademicTopperViewSet(BaseApprovalViewSet):
+    queryset = AcademicTopper.objects.select_related('department', 'created_by', 'approved_by').all()
+    serializer_class = AcademicTopperSerializer
+
+class MOUViewSet(BaseApprovalViewSet):
+    queryset = MOU.objects.select_related('department', 'created_by', 'approved_by').all()
+    serializer_class = MOUSerializer
 
 @api_view(['GET'])
 def get_global_items(request):
     if not (request.user.is_superuser or (hasattr(request.user, 'profile') and request.user.profile.role == 'OFFICE_DEAN')):
         return Response({"error": "Unauthorized"}, status=status.HTTP_403_FORBIDDEN)
         
-    notices = Notice.objects.filter(department__isnull=True)
-    downloads = Download.objects.filter(department__isnull=True)
+    notices = Notice.objects.select_related('department').filter(department__isnull=True)
+    downloads = Download.objects.select_related('department').filter(department__isnull=True)
     messages = ContactMessage.objects.filter(department__isnull=True).order_by('-submitted_at')
     
     return Response({
@@ -979,8 +881,8 @@ def update_global_item(request, model_type, item_id):
 
 @api_view(['GET'])
 def get_public_global_items(request):
-    notices = Notice.objects.filter(department__isnull=True, is_active=True).order_by('-date')
-    downloads = Download.objects.filter(department__isnull=True).order_by('-id')
+    notices = Notice.objects.select_related('department').filter(department__isnull=True, is_active=True).order_by('-date')
+    downloads = Download.objects.select_related('department').filter(department__isnull=True).order_by('-id')
     return Response({
         "notices": NoticeSerializer(notices, many=True).data,
         "downloads": DownloadSerializer(downloads, many=True).data
@@ -1010,3 +912,93 @@ def change_my_password(request):
     log_user_action(request.user, "Changed their own password")
     
     return Response({"message": "Password updated successfully."})
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def get_department_activities(request, code):
+    """Return all approved activities for a department in a single fast request."""
+    department = get_object_or_404(Department, code=code)
+    el = ExpertLecture.objects.select_related('department', 'created_by').filter(department=department, status='APPROVED').order_by('-id')
+    iv = IndustrialVisit.objects.select_related('department', 'created_by').filter(department=department, status='APPROVED').order_by('-id')
+    co = CoCurricularActivity.objects.select_related('department', 'created_by').filter(department=department, status='APPROVED').order_by('-id')
+    ex = ExtracurricularActivity.objects.select_related('department', 'created_by').filter(department=department, status='APPROVED').order_by('-id')
+    at = AlumniTalk.objects.select_related('department', 'created_by', 'approved_by').filter(department=department, status='APPROVED').order_by('-id')
+    return Response({
+        "expert_lectures": ExpertLectureSerializer(el, many=True).data,
+        "industrial_visits": IndustrialVisitSerializer(iv, many=True).data,
+        "cocurricular": CoCurricularActivitySerializer(co, many=True).data,
+        "extracurricular": ExtracurricularActivitySerializer(ex, many=True).data,
+        "alumni_talks": AlumniTalkSerializer(at, many=True).data,
+    })
+
+
+@api_view(['GET'])
+def get_staff_submissions(request):
+    """Return all department submission items across all categories in a single request."""
+    if not request.user.is_authenticated or not hasattr(request.user, 'profile'):
+        return Response({"error": "Unauthorized"}, status=status.HTTP_401_UNAUTHORIZED)
+
+    dept_id = request.query_params.get('department')
+    status_param = request.query_params.get('status')
+
+    if request.user.profile.role not in ['MAIN_ADMIN', 'PRINCIPAL', 'OFFICE_DEAN']:
+        dept_id = request.user.profile.department_id
+    elif not dept_id:
+        dept_id = request.user.profile.department_id
+
+    if not dept_id:
+        return Response([])
+
+    sources = [
+        ('expert-lectures', 'Expert Lecture', ExpertLecture, ExpertLectureSerializer),
+        ('alumni-talks', 'Alumni Talk', AlumniTalk, AlumniTalkSerializer),
+        ('academic-toppers', 'Academic Topper', AcademicTopper, AcademicTopperSerializer),
+        ('mous', 'MOU / Partnership', MOU, MOUSerializer),
+        ('industrial-visits', 'Industrial Visit', IndustrialVisit, IndustrialVisitSerializer),
+        ('cocurricular', 'Co-Curricular', CoCurricularActivity, CoCurricularActivitySerializer),
+        ('extracurricular', 'Extra-Curricular', ExtracurricularActivity, ExtracurricularActivitySerializer),
+        ('department-updates', 'Department Update', DepartmentUpdate, DepartmentUpdateSerializer),
+        ('faculties', 'Faculty Member', Faculty, FacultySerializer),
+        ('placements', 'Placement', Placement, PlacementSerializer),
+    ]
+
+    results = []
+    for ep_type, label, model_cls, ser_cls in sources:
+        qs = model_cls.objects.select_related('department', 'created_by', 'approved_by').filter(department_id=dept_id)
+        if status_param:
+            qs = qs.filter(status=status_param)
+        qs = qs.order_by('-id')
+        for item in ser_cls(qs, many=True).data:
+            item['_modelType'] = ep_type
+            item['_label'] = label
+            results.append(item)
+
+    results.sort(key=lambda x: (x.get('created_at') or '', x.get('id') or 0), reverse=True)
+    return Response(results)
+
+
+def serve_media(request, path):
+    """Serve media from local MEDIA_ROOT if present, else from PostgreSQL UploadedMedia."""
+    import os
+    from django.conf import settings
+    from django.http import Http404, HttpResponse
+    from django.utils._os import safe_join
+    from django.views.static import serve
+    from core.models import UploadedMedia
+
+    norm_path = str(path).replace('\\', '/').lstrip('/')
+    try:
+        full_path = safe_join(str(settings.MEDIA_ROOT), norm_path)
+        if os.path.isfile(full_path):
+            return serve(request, norm_path, document_root=settings.MEDIA_ROOT)
+    except Exception:
+        pass
+
+    obj = UploadedMedia.objects.filter(name=norm_path).first()
+    if obj:
+        resp = HttpResponse(bytes(obj.content), content_type=obj.content_type or 'application/octet-stream')
+        resp['Cache-Control'] = 'public, max-age=86400'
+        return resp
+
+    raise Http404("Media file not found")

@@ -1,6 +1,11 @@
 from rest_framework import serializers
 from django.contrib.auth.models import User
-from core.models import DepartmentUpdate, DepartmentDocument, Student, CoCurricularActivity, ExtracurricularActivity, Department, Profile, Faculty, Laboratory, Notice, Download, Event, Workshop, Seminar, IndustrialVisit, Placement, GalleryImage, Newsletter, StudentAchievement, FacultyAchievement, ActivityLog, ContactMessage
+from core.models import (
+    DepartmentUpdate, DepartmentDocument, Student, CoCurricularActivity,
+    ExtracurricularActivity, Department, Profile, Faculty, Notice, Download,
+    IndustrialVisit, Placement, ActivityLog, ContactMessage,
+    AlumniTalk, AcademicTopper, MOU
+)
 
 class UserSerializer(serializers.ModelSerializer):
     role = serializers.CharField(source='profile.role', read_only=True)
@@ -32,33 +37,6 @@ class FacultySerializer(serializers.ModelSerializer):
         fields = '__all__'
         read_only_fields = ['department', 'created_by', 'approved_by', 'status']
 
-class LaboratorySerializer(serializers.ModelSerializer):
-    class Meta:
-        model = Laboratory
-        fields = '__all__'
-
-class NewsletterSerializer(serializers.ModelSerializer):
-    department_name = serializers.CharField(source='department.name', read_only=True)
-    department_code = serializers.CharField(source='department.code', read_only=True)
-
-    class Meta:
-        model = Newsletter
-        fields = '__all__'
-
-class EventSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = Event
-        fields = '__all__'
-
-class WorkshopSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = Workshop
-        fields = '__all__'
-
-class SeminarSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = Seminar
-        fields = '__all__'
 
 class IndustrialVisitSerializer(serializers.ModelSerializer):
     class Meta:
@@ -76,20 +54,6 @@ class PlacementSerializer(serializers.ModelSerializer):
         fields = '__all__'
         read_only_fields = ['department', 'created_by', 'approved_by', 'status']
 
-class StudentAchievementSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = StudentAchievement
-        fields = '__all__'
-
-class FacultyAchievementSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = FacultyAchievement
-        fields = '__all__'
-
-class GalleryImageSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = GalleryImage
-        fields = '__all__'
 
 class NoticeSerializer(serializers.ModelSerializer):
     class Meta:
@@ -176,3 +140,34 @@ class DepartmentUpdateSerializer(serializers.ModelSerializer):
         model = DepartmentUpdate
         fields = '__all__'
         read_only_fields = ['department', 'created_by', 'approved_by', 'status']
+
+class AlumniTalkSerializer(serializers.ModelSerializer):
+    department_name = serializers.CharField(source='department.name', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.username', read_only=True)
+    approved_by_name = serializers.CharField(source='approved_by.username', read_only=True)
+
+    class Meta:
+        model = AlumniTalk
+        fields = '__all__'
+        read_only_fields = ['department', 'created_by', 'approved_by', 'status']
+
+class AcademicTopperSerializer(serializers.ModelSerializer):
+    department_name = serializers.CharField(source='department.name', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.username', read_only=True)
+    approved_by_name = serializers.CharField(source='approved_by.username', read_only=True)
+
+    class Meta:
+        model = AcademicTopper
+        fields = '__all__'
+        read_only_fields = ['department', 'created_by', 'approved_by', 'status']
+
+class MOUSerializer(serializers.ModelSerializer):
+    department_name = serializers.CharField(source='department.name', read_only=True)
+    created_by_name = serializers.CharField(source='created_by.username', read_only=True)
+    approved_by_name = serializers.CharField(source='approved_by.username', read_only=True)
+
+    class Meta:
+        model = MOU
+        fields = '__all__'
+        read_only_fields = ['department', 'created_by', 'approved_by', 'status']
+
