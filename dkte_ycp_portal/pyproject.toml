@@ -2,3 +2,13 @@
 name = "dkte-ycp-portal"
 version = "1.0.0"
 requires-python = ">=3.12"
+dependencies = [
+    "Django==6.0.6",
+    "djangorestframework==3.18.0",
+    "django-cors-headers==4.9.0",
+    "dj-database-url==3.1.2",
+    "psycopg2-binary==2.9.13",
+    "pillow==12.2.0",
+    "python-dotenv==1.2.3",
+    "whitenoise==6.12.0",
+]
