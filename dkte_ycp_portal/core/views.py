@@ -3,7 +3,7 @@ from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.db import connection
-from django.db.models import Count, Q
+from django.db.models import Count, Prefetch, Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes, parser_classes, authentication_classes
@@ -117,7 +117,13 @@ def get_departments(request):
     cached = cache.get(cache_key)
     if cached is not None:
         return Response(cached)
-    departments = Department.objects.all()
+    departments = Department.objects.prefetch_related(
+        Prefetch(
+            'faculty',
+            queryset=Faculty.objects.filter(is_hod=True, status='APPROVED').order_by('-id'),
+            to_attr='approved_hods'
+        )
+    ).all()
     data = DepartmentSerializer(departments, many=True).data
     cache.set(cache_key, data, timeout=PORTAL_CACHE_TTL)
     return Response(data)

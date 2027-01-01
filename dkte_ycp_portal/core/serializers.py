@@ -17,9 +17,18 @@ class UserSerializer(serializers.ModelSerializer):
         fields = ['id', 'username', 'email', 'role', 'department_id', 'department_code']
 
 class DepartmentSerializer(serializers.ModelSerializer):
+    hod_name = serializers.SerializerMethodField()
+
     class Meta:
         model = Department
         fields = '__all__'
+
+    def get_hod_name(self, obj):
+        hods = getattr(obj, 'approved_hods', None)
+        if hods is not None:
+            return hods[0].name if hods else None
+        hod = obj.faculty.filter(is_hod=True, status='APPROVED').order_by('-id').first()
+        return hod.name if hod else None
 
 class ProfileSerializer(serializers.ModelSerializer):
     user = UserSerializer(read_only=True)
