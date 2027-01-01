@@ -31,7 +31,6 @@ def log_user_action(user, action):
 
 # Helper function to check role permissions
 def is_super_admin(user):
-    print("DEBUG is_super_admin:", user, user.is_authenticated, getattr(user, 'profile', None), getattr(getattr(user, 'profile', None), 'role', None))
     return user.is_authenticated and (user.is_superuser or (hasattr(user, 'profile') and user.profile.role in ['SUPER_ADMIN', 'MAIN_ADMIN', 'PRINCIPAL']))
 
 def get_target_department(request):
@@ -803,6 +802,32 @@ class StudentViewSet(viewsets.ModelViewSet):
         serializer.save(
             department=get_target_department(self.request)
         )
+
+    @action(detail=False, methods=['post', 'delete'])
+    def bulk_delete(self, request):
+        if not request.user.is_authenticated or not hasattr(request.user, 'profile'):
+            return Response({'error': 'Unauthorized'}, status=401)
+        if request.user.profile.role not in ['EDITOR', 'HOD', 'MAIN_ADMIN', 'PRINCIPAL', 'OFFICE_DEAN']:
+            return Response({'error': 'Unauthorized to delete roll call records'}, status=403)
+
+        dept = get_target_department(request)
+        ids = request.data.get('ids') if isinstance(request.data, dict) else None
+        class_name = (request.data.get('class_name') if isinstance(request.data, dict) else None) or request.query_params.get('class_name')
+
+        qs = Student.objects.filter(department=dept)
+        if ids and isinstance(ids, list):
+            deleted_count, _ = qs.filter(id__in=ids).delete()
+            log_user_action(request.user, f"Deleted {deleted_count} selected students from {dept.code}")
+            return Response({'status': 'deleted', 'count': deleted_count})
+
+        if class_name:
+            if class_name != 'ALL':
+                qs = qs.filter(class_name=class_name)
+            deleted_count, _ = qs.delete()
+            log_user_action(request.user, f"Cleared {deleted_count} students ({class_name}) from {dept.code}")
+            return Response({'status': 'deleted', 'count': deleted_count})
+
+        return Response({'error': 'Please provide ids or class_name'}, status=400)
 
 class AlumniTalkViewSet(BaseApprovalViewSet):
     queryset = AlumniTalk.objects.select_related('department', 'created_by', 'approved_by').all()

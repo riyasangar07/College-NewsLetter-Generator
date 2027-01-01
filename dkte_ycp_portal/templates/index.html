@@ -52,19 +52,19 @@
 <body class="bg-slate-50 text-slate-800 font-sans min-h-screen flex flex-col transition-colors duration-300 dark:bg-dkte-darkBg dark:text-slate-100" id="body-root">
 
     <!-- Global Alert Notifications -->
-    <div id="toast-container" class="fixed top-6 right-6 z-50 flex flex-col gap-3"></div>
+    <div id="toast-container" class="fixed top-4 right-3 left-3 sm:left-auto sm:top-6 sm:right-6 z-50 flex flex-col gap-2.5 items-center sm:items-end pointer-events-none"></div>
 
     <!-- Navigation Header -->
-    <header class="sticky top-0 z-40 bg-white/70 backdrop-blur-md border-b border-slate-200/80 transition-colors duration-300 dark:bg-dkte-darkCard/70 dark:border-slate-800">
-        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+    <header class="sticky top-0 z-40 bg-white/80 backdrop-blur-md border-b border-slate-200/80 transition-colors duration-300 dark:bg-dkte-darkCard/80 dark:border-slate-800">
+        <div class="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2">
             <!-- Brand Logo -->
-            <a href="#" onclick="navigateTo('landing'); return false;" class="flex items-center gap-3 group">
-                <div class="w-12 h-12 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-                    <img src="/static/images/logo.png" alt="DKTE Logo" class="max-w-full max-h-full object-contain drop-shadow-md" onerror="this.onerror=null; this.parentElement.innerHTML='<div class=\'w-10 h-10 bg-gradient-to-tr from-blue-700 to-orange-500 rounded-xl flex items-center justify-center text-white font-bold shadow-lg shadow-blue-500/20\'><span class=\'text-lg\'>DKTE</span></div>';">
+            <a href="#" onclick="navigateTo('landing'); return false;" class="flex items-center gap-2 sm:gap-3 group min-w-0 flex-1 md:flex-initial">
+                <div class="w-9 h-9 sm:w-11 sm:h-11 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+                    <img src="/static/images/logo.png" alt="DKTE Logo" class="max-w-full max-h-full object-contain drop-shadow-md" onerror="this.onerror=null; this.parentElement.innerHTML='<div class=\'w-9 h-9 bg-gradient-to-tr from-blue-700 to-orange-500 rounded-xl flex items-center justify-center text-white font-bold text-xs shadow-lg shadow-blue-500/20\'>DKTE</div>';">
                 </div>
-                <div>
-                    <h1 class="text-base font-bold tracking-tight bg-gradient-to-r from-blue-900 to-orange-500 bg-clip-text text-transparent dark:from-white dark:to-orange-400">DKTE YCP Diploma</h1>
-                    <p class="text-[10px] text-slate-500 dark:text-slate-400 font-medium uppercase tracking-widest">Newsletter Portal</p>
+                <div class="min-w-0">
+                    <h1 class="text-sm sm:text-base font-bold tracking-tight bg-gradient-to-r from-blue-900 to-orange-500 bg-clip-text text-transparent dark:from-white dark:to-orange-400 truncate">DKTE YCP Diploma</h1>
+                    <p class="text-[9px] sm:text-[10px] text-slate-500 dark:text-slate-400 font-medium uppercase tracking-wider sm:tracking-widest truncate">Newsletter Portal</p>
                 </div>
             </a>
 
@@ -76,22 +76,22 @@
             </nav>
 
             <!-- Action Area (Login / Role Panel, Theme toggle) -->
-            <div class="flex items-center gap-4">
+            <div class="flex items-center gap-2 sm:gap-4 shrink-0">
                 <!-- Theme Toggle -->
                 <button onclick="toggleDarkMode()" class="p-2 rounded-xl border border-slate-200 hover:bg-slate-100 transition-colors dark:border-slate-800 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300" aria-label="Toggle Theme">
                     <i data-lucide="sun" id="theme-sun-icon" class="w-4 h-4 hidden"></i>
                     <i data-lucide="moon" id="theme-moon-icon" class="w-4 h-4"></i>
                 </button>
 
-                <!-- Login Button or User Profile -->
-                <div id="auth-nav-container">
+                <!-- Login Button or User Profile (Desktop/Tablet; mobile uses hamburger menu) -->
+                <div id="auth-nav-container" class="hidden md:flex items-center">
                     <button onclick="navigateTo('login')" class="px-4 py-2 text-xs font-semibold bg-gradient-to-r from-blue-700 to-blue-800 hover:from-blue-800 hover:to-blue-900 text-white rounded-xl shadow-md shadow-blue-500/10 hover:shadow-lg transition-all flex items-center gap-2">
                         <i data-lucide="log-in" class="w-3.5 h-3.5"></i> Staff Login
                     </button>
                 </div>
 
                 <!-- Mobile Menu Button -->
-                <button onclick="toggleMobileMenu()" class="p-2 rounded-xl border border-slate-200 md:hidden hover:bg-slate-100 transition-colors dark:border-slate-800 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300">
+                <button onclick="toggleMobileMenu()" class="p-2 rounded-xl border border-slate-200 md:hidden hover:bg-slate-100 transition-colors dark:border-slate-800 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300" aria-label="Toggle Menu">
                     <i data-lucide="menu" id="menu-burger-icon" class="w-5 h-5"></i>
                     <i data-lucide="x" id="menu-close-icon" class="w-5 h-5 hidden"></i>
                 </button>
@@ -117,7 +117,7 @@
         <!-- SECTION: LANDING PAGE -->
         <section id="view-landing" class="view-section flex flex-col">
             <!-- Hero Banner -->
-            <div class="relative overflow-hidden bg-slate-900 text-white py-24 md:py-32">
+            <div class="relative overflow-hidden bg-slate-900 text-white py-14 sm:py-20 md:py-32">
                 <!-- Background Image (College Photo) -->
                 <div class="absolute inset-0 z-0">
                     <img src="/static/images/clg_photo.png" alt="DKTE YCP College" class="w-full h-full object-cover opacity-60" onerror="this.style.display='none'">
@@ -127,17 +127,17 @@
                 <div class="absolute inset-0 bg-[linear-gradient(to_bottom,transparent,#0b0f19)] z-0 pointer-events-none opacity-90"></div>
                 
                 <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10 text-center">
-                    <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-orange-500/10 border border-orange-500/30 text-orange-400 mb-6 uppercase tracking-wider">
+                    <span class="inline-flex items-center gap-1.5 px-3 py-1 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-semibold bg-orange-500/10 border border-orange-500/30 text-orange-400 mb-4 sm:mb-6 uppercase tracking-wider">
                         <i data-lucide="award" class="w-3.5 h-3.5"></i> DKTE Society's
                     </span>
-                    <h2 class="text-4xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight bg-gradient-to-r from-white via-slate-100 to-orange-400 bg-clip-text text-transparent mb-6">
+                    <h2 class="text-2xl sm:text-4xl md:text-5xl lg:text-6xl font-extrabold tracking-tight leading-tight bg-gradient-to-r from-white via-slate-100 to-orange-400 bg-clip-text text-transparent mb-4 sm:mb-6">
                         Yashwantrao Chavan Polytechnic
                     </h2>
-                    <p class="max-w-3xl mx-auto text-base sm:text-lg md:text-xl text-slate-300 font-light mb-10 leading-relaxed">
+                    <p class="max-w-3xl mx-auto text-sm sm:text-lg md:text-xl text-slate-300 font-light mb-8 sm:mb-10 leading-relaxed">
                         A center of excellence in technical education, nurturing skills, creativity, and innovative mindset for future engineering leaders.
                     </p>
                     <div class="flex flex-wrap items-center justify-center gap-4">
-                        <button onclick="scrollToSection('departments-section')" class="px-8 py-3 bg-gradient-to-r from-blue-700 to-blue-600 hover:from-blue-600 hover:to-blue-500 text-white font-semibold rounded-xl shadow-lg shadow-blue-500/25 transition-all flex items-center gap-2 transform hover:-translate-y-0.5">
+                        <button onclick="scrollToSection('departments-section')" class="px-6 py-2.5 sm:px-8 sm:py-3 text-sm sm:text-base bg-gradient-to-r from-blue-700 to-blue-600 hover:from-blue-600 hover:to-blue-500 text-white font-semibold rounded-xl shadow-lg shadow-blue-500/25 transition-all flex items-center gap-2 transform hover:-translate-y-0.5">
                             Explore Departments <i data-lucide="arrow-down" class="w-4 h-4"></i>
                         </button>
                     </div>
@@ -145,10 +145,10 @@
             </div>
 
             <!-- About Section -->
-            <div class="py-16 bg-white dark:bg-dkte-darkCard transition-colors duration-300">
-                <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
-                    <div class="space-y-6">
-                        <h3 class="text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
+            <div class="py-10 sm:py-16 bg-white dark:bg-dkte-darkCard transition-colors duration-300">
+                <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-12 items-center">
+                    <div class="space-y-4 sm:space-y-6">
+                        <h3 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
                             About Our Institute
                         </h3>
                         <div class="w-16 h-1 bg-orange-500 rounded"></div>
@@ -279,31 +279,33 @@
         <!-- SECTION: DEPARTMENT DASHBOARD -->
         <section id="view-dept-dashboard" class="view-section hidden flex-grow w-full flex flex-col md:flex-row">
             <!-- Sidebar for Department Sections navigation -->
-            <aside class="w-full md:w-64 bg-white border-b md:border-b-0 md:border-r border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 flex flex-col transition-colors duration-300">
+            <aside class="w-full md:w-64 shrink-0 bg-white border-b md:border-b-0 md:border-r border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 flex flex-col transition-colors duration-300">
                 <!-- Dept Info Header inside sidebar -->
-                <div class="p-6 border-b border-slate-200 dark:border-slate-800 text-center md:text-left">
-                    <span id="dashboard-dept-code" class="inline-block px-2.5 py-1 text-[10px] font-bold text-orange-500 bg-orange-500/10 rounded-md uppercase tracking-wider mb-2">CSE</span>
-                    <h4 id="dashboard-dept-name" class="text-md font-bold tracking-tight text-slate-900 dark:text-white">Computer Science</h4>
+                <div class="p-4 sm:p-5 md:p-6 border-b border-slate-200 dark:border-slate-800 flex md:block items-center justify-between gap-2 text-left">
+                    <div>
+                        <span id="dashboard-dept-code" class="inline-block px-2.5 py-0.5 text-[10px] font-bold text-orange-500 bg-orange-500/10 rounded-md uppercase tracking-wider mb-1 md:mb-2">CSE</span>
+                        <h4 id="dashboard-dept-name" class="text-sm sm:text-md font-bold tracking-tight text-slate-900 dark:text-white">Computer Science</h4>
+                    </div>
                 </div>
                 
                 <!-- Sidebar Menu Items -->
-                <nav class="p-4 space-y-1.5 flex-grow overflow-y-auto max-h-[300px] md:max-h-full" id="dept-sidebar-menu">
+                <nav class="p-2.5 sm:p-3 md:p-4 flex md:flex-col gap-1.5 overflow-x-auto md:overflow-x-visible md:overflow-y-auto flex-grow" id="dept-sidebar-menu">
                     <!-- Standard anchors generated via js to maintain high interactivity -->
                 </nav>
 
                 <!-- Document Download shortcuts -->
-                <div class="p-6 border-t border-slate-200 dark:border-slate-800 space-y-3 hidden md:block">
-                    <a id="download-academic-cal" href="#" target="_blank" class="w-full flex items-center justify-between p-3 rounded-xl border border-slate-200 hover:border-blue-500 dark:border-slate-800 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-600 dark:text-slate-400">
-                        <span>Academic Calendar</span> <i data-lucide="calendar" class="w-4 h-4 text-blue-600"></i>
+                <div class="p-3 sm:p-4 md:p-6 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 md:grid-cols-1 gap-2 md:space-y-3 md:gap-0">
+                    <a id="download-academic-cal" href="#" target="_blank" class="w-full flex items-center justify-between p-2.5 sm:p-3 rounded-xl border border-slate-200 hover:border-blue-500 dark:border-slate-800 text-[11px] sm:text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-600 dark:text-slate-400">
+                        <span class="truncate mr-1">Academic Calendar</span> <i data-lucide="calendar" class="w-4 h-4 text-blue-600 shrink-0"></i>
                     </a>
-                    <a id="download-timetable" href="#" target="_blank" class="w-full flex items-center justify-between p-3 rounded-xl border border-slate-200 hover:border-blue-500 dark:border-slate-800 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-600 dark:text-slate-400">
-                        <span>Class Time Table</span> <i data-lucide="clock" class="w-4 h-4 text-blue-600"></i>
+                    <a id="download-timetable" href="#" target="_blank" class="w-full flex items-center justify-between p-2.5 sm:p-3 rounded-xl border border-slate-200 hover:border-blue-500 dark:border-slate-800 text-[11px] sm:text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-600 dark:text-slate-400">
+                        <span class="truncate mr-1">Class Time Table</span> <i data-lucide="clock" class="w-4 h-4 text-blue-600 shrink-0"></i>
                     </a>
                 </div>
             </aside>
 
             <!-- Dashboard Content Panels Container -->
-            <div class="flex-grow p-6 md:p-10 overflow-y-auto max-w-5xl mx-auto w-full space-y-10" id="dept-dashboard-panels">
+            <div class="flex-grow p-4 sm:p-6 md:p-10 overflow-y-auto max-w-5xl mx-auto w-full space-y-8 md:space-y-10" id="dept-dashboard-panels">
                 <!-- Dynamically filled with specific categories (Overview, Faculty, Placements, Workshops, Notices, Downloads, etc.) based on sidebar tabs -->
             </div>
         </section>
@@ -342,19 +344,19 @@
         <!-- SECTION: STAFF DASHBOARD -->
         <section id="view-staff-dashboard" class="view-section hidden flex-grow w-full flex flex-col md:flex-row">
             <!-- Sidebar for Staff Control -->
-            <aside class="w-full md:w-64 bg-white border-b md:border-b-0 md:border-r border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 flex flex-col">
-                <div class="p-6 border-b border-slate-200 dark:border-slate-800 text-center md:text-left">
-                    <span id="staff-dept-badge" class="inline-block px-2.5 py-1 text-[10px] font-bold text-orange-500 bg-orange-500/10 rounded-md uppercase tracking-wider mb-2">CSE STAFF</span>
+            <aside class="w-full md:w-64 shrink-0 bg-white border-b md:border-b-0 md:border-r border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 flex flex-col">
+                <div class="p-4 sm:p-5 md:p-6 border-b border-slate-200 dark:border-slate-800 text-left">
+                    <span id="staff-dept-badge" class="inline-block px-2.5 py-0.5 text-[10px] font-bold text-orange-500 bg-orange-500/10 rounded-md uppercase tracking-wider mb-1 md:mb-2">CSE STAFF</span>
                     <h4 class="text-sm font-bold text-slate-950 dark:text-white" id="staff-sidebar-title">Manage Department</h4>
                 </div>
                 
-                <nav class="p-4 space-y-1.5 flex-grow" id="staff-sidebar-nav">
+                <nav class="p-2.5 sm:p-3 md:p-4 flex md:flex-col gap-1.5 overflow-x-auto md:overflow-x-visible flex-grow" id="staff-sidebar-nav">
                     <!-- Javascript will place tabs here (Details, Faculty, Labs, Placements, Events, Notices, Newsletters, Downloads, Contacts) -->
                 </nav>
             </aside>
 
             <!-- Staff Content Window -->
-            <div class="flex-grow p-6 md:p-10 overflow-y-auto max-w-5xl mx-auto w-full" id="staff-dashboard-content">
+            <div class="flex-grow p-4 sm:p-6 md:p-10 overflow-y-auto max-w-5xl mx-auto w-full" id="staff-dashboard-content">
                 <!-- Dynamic tables, lists, and forms will render here based on selected category tab -->
             </div>
         </section>
@@ -362,18 +364,18 @@
         <!-- SECTION: SUPER ADMIN DASHBOARD -->
         <section id="view-admin-dashboard" class="view-section hidden flex-grow w-full flex flex-col md:flex-row">
             <!-- Sidebar for Super Admin Control -->
-            <aside class="w-full md:w-64 bg-white border-b md:border-b-0 md:border-r border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 flex flex-col">
-                <div class="p-6 border-b border-slate-200 dark:border-slate-800 text-center md:text-left">
-                    <span id="admin-panel-badge" class="inline-block px-2.5 py-1 text-[10px] font-bold text-orange-500 bg-orange-500/10 rounded-md uppercase tracking-wider mb-2">Portal Owner</span>
+            <aside class="w-full md:w-64 shrink-0 bg-white border-b md:border-b-0 md:border-r border-slate-200 dark:bg-dkte-darkCard dark:border-slate-800 flex flex-col">
+                <div class="p-4 sm:p-5 md:p-6 border-b border-slate-200 dark:border-slate-800 text-left">
+                    <span id="admin-panel-badge" class="inline-block px-2.5 py-0.5 text-[10px] font-bold text-orange-500 bg-orange-500/10 rounded-md uppercase tracking-wider mb-1 md:mb-2">Portal Owner</span>
                     <h4 id="admin-panel-title" class="text-sm font-bold text-slate-950 dark:text-white">Super Admin Panel</h4>
                 </div>
                 
-                <nav class="p-4 space-y-1.5 flex-grow" id="admin-sidebar-nav">
+                <nav class="p-2.5 sm:p-3 md:p-4 flex md:flex-col gap-1.5 overflow-x-auto md:overflow-x-visible flex-grow" id="admin-sidebar-nav">
                     <!-- Tabs (Analytics, Newsletters Approvals, Manage Departments, Manage Staff Accounts, Activity Logs, Contact Queries) -->
                 </nav>
                 
                 <!-- Backup actions bottom -->
-                <div id="admin-sidebar-actions" class="p-6 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                <div id="admin-sidebar-actions" class="p-3 sm:p-4 md:p-6 border-t border-slate-200 dark:border-slate-800 space-y-2">
                     
                     <button onclick="exportReports()" class="w-full py-2.5 px-3 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-700 dark:text-slate-300 flex items-center justify-between">
                         <span>Export CSV Report</span> <i data-lucide="download" class="w-4 h-4 text-blue-600"></i>
@@ -382,7 +384,7 @@
             </aside>
 
             <!-- Super Admin content panels -->
-            <div class="flex-grow p-6 md:p-10 overflow-y-auto max-w-5xl mx-auto w-full" id="admin-dashboard-content">
+            <div class="flex-grow p-4 sm:p-6 md:p-10 overflow-y-auto max-w-5xl mx-auto w-full" id="admin-dashboard-content">
                 <!-- Render dashboard widgets, approval lists, department grids, staff grids, activity tables dynamically -->
             </div>
         </section>
@@ -405,14 +407,14 @@
     </footer>
 
     <!-- SHARED GLOBAL MODAL CONTAINER -->
-    <div id="global-modal-wrapper" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm hidden">
-        <div class="bg-white border border-slate-200 rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden transform scale-95 opacity-0 transition-all duration-300 dark:bg-dkte-darkCard dark:border-slate-800" id="global-modal-box">
+    <div id="global-modal-wrapper" class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/60 backdrop-blur-sm hidden">
+        <div class="bg-white border border-slate-200 rounded-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto shadow-2xl transform scale-95 opacity-0 transition-all duration-300 dark:bg-dkte-darkCard dark:border-slate-800" id="global-modal-box">
             <!-- Filled via JS depending on adding/editing faculty, labs, placement, calendar pdf, etc. -->
         </div>
     </div>
 
     <!-- App Logic Script -->
-    <script src="/static/js/app.v121.js"></script>
+    <script src="/static/js/app.v122.js"></script>
 </body>
 </html>
 
