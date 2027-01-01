@@ -28,7 +28,10 @@ class DepartmentSerializer(serializers.ModelSerializer):
         if hods is not None:
             return hods[0].name if hods else None
         hod = obj.faculty.filter(is_hod=True, status='APPROVED').order_by('-id').first()
-        return hod.name if hod else None
+        if hod:
+            return hod.name
+        fallback = obj.faculty.filter(designation__icontains='hod', status='APPROVED').order_by('-id').first()
+        return fallback.name if fallback else None
 
 class ProfileSerializer(serializers.ModelSerializer):
     user = UserSerializer(read_only=True)

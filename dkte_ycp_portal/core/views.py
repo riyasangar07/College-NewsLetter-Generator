@@ -2,6 +2,7 @@ from django.shortcuts import get_object_or_404
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
 from django.core.cache import cache
+from django.core.files.storage import default_storage
 from django.db import connection
 from django.db.models import Count, Prefetch, Q
 from django.utils import timezone
@@ -27,6 +28,267 @@ from core.serializers import (
 )
 
 PORTAL_CACHE_TTL = 45
+
+def _media_url(val):
+    if not val:
+        return None
+    s = str(val)
+    if s.startswith('http://') or s.startswith('https://') or s.startswith('/media/'):
+        return s
+    return default_storage.url(s)
+
+def _set_public_cache_headers(resp, request, max_age=15, s_maxage=45):
+    if request.user.is_authenticated:
+        resp['Cache-Control'] = 'private, no-store'
+    else:
+        resp['Cache-Control'] = f'public, max-age={max_age}, s-maxage={s_maxage}, stale-while-revalidate=120'
+    return resp
+
+def _normalize_media_list(items, field_names):
+    if not items:
+        return []
+    for item in items:
+        for fn in field_names:
+            item[fn] = _media_url(item.get(fn))
+    return items
+
+def _pg_fetch_department_detail(dept_id, is_authorized, academic_year):
+    status_clause = "" if is_authorized else " AND t.status = 'APPROVED'"
+    year_clause = " AND t.academic_year = %s" if academic_year else ""
+
+    sql = f"""
+    SELECT json_build_object(
+        'department', (
+            SELECT json_build_object(
+                'id', d.id,
+                'name', d.name,
+                'code', d.code,
+                'logo', d.logo,
+                'banner', d.banner,
+                'vision', d.vision,
+                'mission', d.mission,
+                'overview', d.overview,
+                'established_year', d.established_year,
+                'time_table_pdf', d.time_table_pdf,
+                'academic_calendar_pdf', d.academic_calendar_pdf,
+                'hod_name', COALESCE(
+                    (SELECT f.name FROM core_faculty f WHERE f.department_id = %s AND f.status = 'APPROVED' AND f.is_hod = TRUE ORDER BY f.id DESC LIMIT 1),
+                    (SELECT f.name FROM core_faculty f WHERE f.department_id = %s AND f.status = 'APPROVED' AND LOWER(f.designation) LIKE '%%hod%%' ORDER BY f.id DESC LIMIT 1)
+                )
+            )
+            FROM core_department d WHERE d.id = %s
+        ),
+        'faculties', COALESCE((
+            SELECT json_agg(row_data) FROM (
+                SELECT t.id, d.code AS department_code, cb.username AS created_by_name, ab.username AS approved_by_name,
+                       t.status, t.rejection_reason, t.created_at, t.name, t.designation, t.qualification,
+                       t.experience, t.email, t.photo, t.is_hod, t.created_by_id AS created_by,
+                       t.approved_by_id AS approved_by, t.department_id AS department
+                FROM core_faculty t
+                JOIN core_department d ON d.id = t.department_id
+                LEFT JOIN auth_user cb ON cb.id = t.created_by_id
+                LEFT JOIN auth_user ab ON ab.id = t.approved_by_id
+                WHERE t.department_id = %s{status_clause}
+                ORDER BY t.is_hod DESC, t.name ASC
+            ) row_data
+        ), '[]'::json),
+        'notices', COALESCE((
+            SELECT json_agg(row_data) FROM (
+                SELECT t.id, t.title, t.content, t.date, t.file_attachment, t.is_active, t.department_id AS department
+                FROM core_notice t
+                WHERE t.department_id = %s AND t.is_active = TRUE
+                ORDER BY t.date DESC
+            ) row_data
+        ), '[]'::json),
+        'placements', COALESCE((
+            SELECT json_agg(row_data) FROM (
+                SELECT t.id, d.code AS department_code, cb.username AS created_by_name, ab.username AS approved_by_name,
+                       t.status, t.rejection_reason, t.created_at, t.student_name, t.company_name, t.package,
+                       t.photo, t.year, t.academic_year, t.created_by_id AS created_by,
+                       t.approved_by_id AS approved_by, t.department_id AS department
+                FROM core_placement t
+                JOIN core_department d ON d.id = t.department_id
+                LEFT JOIN auth_user cb ON cb.id = t.created_by_id
+                LEFT JOIN auth_user ab ON ab.id = t.approved_by_id
+                WHERE t.department_id = %s{status_clause}{year_clause}
+                ORDER BY t.year DESC, t.student_name ASC
+            ) row_data
+        ), '[]'::json),
+        'visits', COALESCE((
+            SELECT json_agg(row_data) FROM (
+                SELECT t.id, t.status, t.rejection_reason, t.created_at, t.date_of_visit, t.academic_year,
+                       t.year_semester, t.name_of_industry, t.name_of_coordinator, t.no_of_beneficiary,
+                       t.relevant_to_course, t.mapping_po_pso, t.photo, t.created_by_id AS created_by,
+                       t.approved_by_id AS approved_by, t.department_id AS department
+                FROM core_industrialvisit t
+                WHERE t.department_id = %s{status_clause}{year_clause}
+                ORDER BY t.date_of_visit DESC
+            ) row_data
+        ), '[]'::json),
+        'downloads', COALESCE((
+            SELECT json_agg(row_data) FROM (
+                SELECT t.id,
+                       CASE t.category
+                           WHEN 'NOTES' THEN 'Notes'
+                           WHEN 'SYLLABUS' THEN 'Syllabus'
+                           WHEN 'PAPERS' THEN 'Previous Question Papers'
+                           ELSE t.category
+                       END AS category_display,
+                       t.title, t.category, t.file, t.department_id AS department
+                FROM core_download t
+                WHERE t.department_id = %s
+            ) row_data
+        ), '[]'::json),
+        'alumni_talks', COALESCE((
+            SELECT json_agg(row_data) FROM (
+                SELECT t.id, d.name AS department_name, cb.username AS created_by_name, ab.username AS approved_by_name,
+                       t.status, t.rejection_reason, t.created_at, t.alumni_name, t.passout_batch,
+                       t.designation_organization, t.date_of_talk, t.topic, t.target_audience,
+                       t.number_of_students_attended, t.name_of_coordinator, t.academic_year, t.relevance_po_pso,
+                       t.photo, t.created_by_id AS created_by, t.approved_by_id AS approved_by, t.department_id AS department
+                FROM core_alumnitalk t
+                JOIN core_department d ON d.id = t.department_id
+                LEFT JOIN auth_user cb ON cb.id = t.created_by_id
+                LEFT JOIN auth_user ab ON ab.id = t.approved_by_id
+                WHERE t.department_id = %s{status_clause}{year_clause}
+                ORDER BY t.date_of_talk DESC
+            ) row_data
+        ), '[]'::json),
+        'toppers', COALESCE((
+            SELECT json_agg(row_data) FROM (
+                SELECT t.id, d.name AS department_name, cb.username AS created_by_name, ab.username AS approved_by_name,
+                       t.status, t.rejection_reason, t.created_at, t.academic_year, t.exam_name, t.class_year,
+                       t.rank, t.student_name, t.percentage, t.photo, t.created_by_id AS created_by,
+                       t.approved_by_id AS approved_by, t.department_id AS department
+                FROM core_academictopper t
+                JOIN core_department d ON d.id = t.department_id
+                LEFT JOIN auth_user cb ON cb.id = t.created_by_id
+                LEFT JOIN auth_user ab ON ab.id = t.approved_by_id
+                WHERE t.department_id = %s{status_clause}{year_clause}
+                ORDER BY t.class_year ASC, t.rank ASC
+            ) row_data
+        ), '[]'::json),
+        'mous', COALESCE((
+            SELECT json_agg(row_data) FROM (
+                SELECT t.id, d.name AS department_name, cb.username AS created_by_name, ab.username AS approved_by_name,
+                       t.status, t.rejection_reason, t.created_at, t.academic_year, t.company_name, t.start_date,
+                       t.end_date, t.validity_duration, t.objective_scope, t.created_by_id AS created_by,
+                       t.approved_by_id AS approved_by, t.department_id AS department
+                FROM core_mou t
+                JOIN core_department d ON d.id = t.department_id
+                LEFT JOIN auth_user cb ON cb.id = t.created_by_id
+                LEFT JOIN auth_user ab ON ab.id = t.approved_by_id
+                WHERE t.department_id = %s{status_clause}{year_clause}
+                ORDER BY t.start_date DESC
+            ) row_data
+        ), '[]'::json)
+    )
+    """
+    sql_params = [dept_id, dept_id, dept_id, dept_id, dept_id]
+    for _ in range(2):
+        sql_params.append(dept_id)
+        if academic_year:
+            sql_params.append(academic_year)
+    sql_params.append(dept_id)
+    for _ in range(3):
+        sql_params.append(dept_id)
+        if academic_year:
+            sql_params.append(academic_year)
+
+    with connection.cursor() as cursor:
+        cursor.execute(sql, sql_params)
+        payload = cursor.fetchone()[0]
+
+    dept_obj = payload['department']
+    for fn in ('logo', 'banner', 'time_table_pdf', 'academic_calendar_pdf'):
+        dept_obj[fn] = _media_url(dept_obj.get(fn))
+    _normalize_media_list(payload['faculties'], ('photo',))
+    _normalize_media_list(payload['notices'], ('file_attachment',))
+    _normalize_media_list(payload['placements'], ('photo',))
+    _normalize_media_list(payload['visits'], ('photo',))
+    _normalize_media_list(payload['downloads'], ('file',))
+    _normalize_media_list(payload['alumni_talks'], ('photo',))
+    _normalize_media_list(payload['toppers'], ('photo',))
+    return payload
+
+def _pg_fetch_department_activities(dept_id):
+    sql = """
+    SELECT json_build_object(
+        'expert_lectures', COALESCE((
+            SELECT json_agg(row_data) FROM (
+                SELECT t.id, d.name AS department_name, cb.username AS created_by_name, t.status, t.rejection_reason,
+                       t.created_at, t.academic_year, t.expert_name, t.expert_designation, t.expert_organization,
+                       t.expert_contact, t.expert_email, t.date_of_lecture, t.topic, t.year_semester,
+                       t.number_of_students_attended, t.name_of_coordinator, t.relevance_po_pso, t.photo,
+                       t.created_by_id AS created_by, t.approved_by_id AS approved_by, t.department_id AS department
+                FROM core_expertlecture t
+                JOIN core_department d ON d.id = t.department_id
+                LEFT JOIN auth_user cb ON cb.id = t.created_by_id
+                WHERE t.department_id = %s AND t.status = 'APPROVED'
+                ORDER BY t.id DESC
+            ) row_data
+        ), '[]'::json),
+        'industrial_visits', COALESCE((
+            SELECT json_agg(row_data) FROM (
+                SELECT t.id, t.status, t.rejection_reason, t.created_at, t.date_of_visit, t.academic_year,
+                       t.year_semester, t.name_of_industry, t.name_of_coordinator, t.no_of_beneficiary,
+                       t.relevant_to_course, t.mapping_po_pso, t.photo, t.created_by_id AS created_by,
+                       t.approved_by_id AS approved_by, t.department_id AS department
+                FROM core_industrialvisit t
+                WHERE t.department_id = %s AND t.status = 'APPROVED'
+                ORDER BY t.id DESC
+            ) row_data
+        ), '[]'::json),
+        'cocurricular', COALESCE((
+            SELECT json_agg(row_data) FROM (
+                SELECT t.id, d.name AS department_name, cb.username AS created_by_name, t.status, t.rejection_reason,
+                       t.created_at, t.academic_year, t.date, t.type_of_activity, t.organizing_body,
+                       t.participant_name, t.participant_enrollment_no, t.award_prize, t.relevance_po_pso, t.photo,
+                       t.created_by_id AS created_by, t.approved_by_id AS approved_by, t.department_id AS department
+                FROM core_cocurricularactivity t
+                JOIN core_department d ON d.id = t.department_id
+                LEFT JOIN auth_user cb ON cb.id = t.created_by_id
+                WHERE t.department_id = %s AND t.status = 'APPROVED'
+                ORDER BY t.id DESC
+            ) row_data
+        ), '[]'::json),
+        'extracurricular', COALESCE((
+            SELECT json_agg(row_data) FROM (
+                SELECT t.id, d.name AS department_name, cb.username AS created_by_name, t.status, t.rejection_reason,
+                       t.created_at, t.academic_year, t.date, t.type_of_activity, t.organizing_body,
+                       t.participant_name, t.participant_enrollment_no, t.award_prize, t.relevance_po_pso,
+                       t.student_id AS student, t.award_prize_details, t.photo,
+                       t.created_by_id AS created_by, t.approved_by_id AS approved_by, t.department_id AS department
+                FROM core_extracurricularactivity t
+                JOIN core_department d ON d.id = t.department_id
+                LEFT JOIN auth_user cb ON cb.id = t.created_by_id
+                WHERE t.department_id = %s AND t.status = 'APPROVED'
+                ORDER BY t.id DESC
+            ) row_data
+        ), '[]'::json),
+        'alumni_talks', COALESCE((
+            SELECT json_agg(row_data) FROM (
+                SELECT t.id, d.name AS department_name, cb.username AS created_by_name, ab.username AS approved_by_name,
+                       t.status, t.rejection_reason, t.created_at, t.alumni_name, t.passout_batch,
+                       t.designation_organization, t.date_of_talk, t.topic, t.target_audience,
+                       t.number_of_students_attended, t.name_of_coordinator, t.academic_year, t.relevance_po_pso,
+                       t.photo, t.created_by_id AS created_by, t.approved_by_id AS approved_by, t.department_id AS department
+                FROM core_alumnitalk t
+                JOIN core_department d ON d.id = t.department_id
+                LEFT JOIN auth_user cb ON cb.id = t.created_by_id
+                LEFT JOIN auth_user ab ON ab.id = t.approved_by_id
+                WHERE t.department_id = %s AND t.status = 'APPROVED'
+                ORDER BY t.id DESC
+            ) row_data
+        ), '[]'::json)
+    )
+    """
+    with connection.cursor() as cursor:
+        cursor.execute(sql, [dept_id, dept_id, dept_id, dept_id, dept_id])
+        payload = cursor.fetchone()[0]
+    for key in ('expert_lectures', 'industrial_visits', 'cocurricular', 'extracurricular', 'alumni_talks'):
+        _normalize_media_list(payload[key], ('photo',))
+    return payload
 
 def get_portal_cache_version():
     ver = cache.get('portal_cache_ver')
@@ -116,17 +378,17 @@ def get_departments(request):
     cache_key = f"depts:{get_portal_cache_version()}"
     cached = cache.get(cache_key)
     if cached is not None:
-        return Response(cached)
+        return _set_public_cache_headers(Response(cached), request, max_age=20, s_maxage=60)
     departments = Department.objects.prefetch_related(
         Prefetch(
             'faculty',
-            queryset=Faculty.objects.filter(is_hod=True, status='APPROVED').order_by('-id'),
+            queryset=Faculty.objects.filter(Q(is_hod=True) | Q(designation__icontains='hod'), status='APPROVED').order_by('-is_hod', '-id'),
             to_attr='approved_hods'
         )
     ).all()
     data = DepartmentSerializer(departments, many=True).data
     cache.set(cache_key, data, timeout=PORTAL_CACHE_TTL)
-    return Response(data)
+    return _set_public_cache_headers(Response(data), request, max_age=20, s_maxage=60)
 
 @api_view(['GET'])
 @permission_classes([AllowAny])
@@ -137,7 +399,7 @@ def get_department_detail(request, code):
         anon_key = f"dept_detail:{ver}:{code}:0:{academic_year or ''}"
         cached = cache.get(anon_key)
         if cached is not None:
-            return Response(cached)
+            return _set_public_cache_headers(Response(cached), request, max_age=15, s_maxage=45)
 
     department = get_object_or_404(Department, code=code)
     is_authorized = is_staff_for_dept(request.user, department.id) if request.user.is_authenticated else False
@@ -145,7 +407,12 @@ def get_department_detail(request, code):
     cache_key = f"dept_detail:{ver}:{code}:{int(is_authorized)}:{academic_year or ''}"
     cached = cache.get(cache_key)
     if cached is not None:
-        return Response(cached)
+        return _set_public_cache_headers(Response(cached), request, max_age=15, s_maxage=45)
+
+    if connection.vendor == 'postgresql':
+        payload = _pg_fetch_department_detail(department.id, is_authorized, academic_year)
+        cache.set(cache_key, payload, timeout=PORTAL_CACHE_TTL)
+        return _set_public_cache_headers(Response(payload), request, max_age=15, s_maxage=45)
 
     serializer = DepartmentSerializer(department)
     
@@ -186,7 +453,7 @@ def get_department_detail(request, code):
         "mous": MOUSerializer(mous, many=True).data,
     }
     cache.set(cache_key, payload, timeout=PORTAL_CACHE_TTL)
-    return Response(payload)
+    return _set_public_cache_headers(Response(payload), request, max_age=15, s_maxage=45)
 
 # Submit Contact Message
 @api_view(['POST'])
@@ -1019,7 +1286,7 @@ def get_public_global_items(request):
     cache_key = f"global_pub:{get_portal_cache_version()}"
     cached = cache.get(cache_key)
     if cached is not None:
-        return Response(cached)
+        return _set_public_cache_headers(Response(cached), request, max_age=15, s_maxage=45)
     notices = Notice.objects.select_related('department').filter(department__isnull=True, is_active=True).order_by('-date')
     downloads = Download.objects.select_related('department').filter(department__isnull=True).order_by('-id')
     payload = {
@@ -1027,7 +1294,7 @@ def get_public_global_items(request):
         "downloads": DownloadSerializer(downloads, many=True).data
     }
     cache.set(cache_key, payload, timeout=PORTAL_CACHE_TTL)
-    return Response(payload)
+    return _set_public_cache_headers(Response(payload), request, max_age=15, s_maxage=45)
 
 @api_view(['POST'])
 def change_my_password(request):
@@ -1062,8 +1329,12 @@ def get_department_activities(request, code):
     cache_key = f"dept_act:{get_portal_cache_version()}:{code}"
     cached = cache.get(cache_key)
     if cached is not None:
-        return Response(cached)
+        return _set_public_cache_headers(Response(cached), request, max_age=15, s_maxage=45)
     department = get_object_or_404(Department, code=code)
+    if connection.vendor == 'postgresql':
+        payload = _pg_fetch_department_activities(department.id)
+        cache.set(cache_key, payload, timeout=PORTAL_CACHE_TTL)
+        return _set_public_cache_headers(Response(payload), request, max_age=15, s_maxage=45)
     el = ExpertLecture.objects.select_related('department', 'created_by').filter(department=department, status='APPROVED').order_by('-id')
     iv = IndustrialVisit.objects.select_related('department', 'created_by').filter(department=department, status='APPROVED').order_by('-id')
     co = CoCurricularActivity.objects.select_related('department', 'created_by').filter(department=department, status='APPROVED').order_by('-id')
@@ -1077,7 +1348,7 @@ def get_department_activities(request, code):
         "alumni_talks": AlumniTalkSerializer(at, many=True).data,
     }
     cache.set(cache_key, payload, timeout=PORTAL_CACHE_TTL)
-    return Response(payload)
+    return _set_public_cache_headers(Response(payload), request, max_age=15, s_maxage=45)
 
 
 @api_view(['GET'])
