@@ -22,7 +22,11 @@ class HybridMediaStorage(Storage):
         return bool(os.environ.get('SUPABASE_URL') and os.environ.get('SUPABASE_SERVICE_ROLE_KEY'))
 
     def _use_db_storage(self):
-        return bool(os.environ.get('VERCEL') or os.environ.get('USE_DB_MEDIA', '').lower() in ('1', 'true', 'yes'))
+        return bool(
+            os.environ.get('VERCEL')
+            or os.environ.get('DATABASE_URL')
+            or os.environ.get('USE_DB_MEDIA', '').lower() in ('1', 'true', 'yes')
+        )
 
     def _fs(self):
         return FileSystemStorage(location=settings.MEDIA_ROOT, base_url=settings.MEDIA_URL)

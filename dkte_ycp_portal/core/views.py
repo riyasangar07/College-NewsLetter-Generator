@@ -29,6 +29,22 @@ from core.serializers import (
 
 PORTAL_CACHE_TTL = 45
 
+def _get_current_academic_year(ref_date=None):
+    from datetime import date as _date
+    d = ref_date or timezone.localdate()
+    start_year = d.year if d.month >= 6 else (d.year - 1)
+    return f"{start_year}-{str((start_year + 1) % 100).zfill(2)}"
+
+def _normalize_academic_year(val):
+    if not val:
+        return None
+    import re
+    s = str(val).strip()
+    m = re.search(r'(20\d{2})\s*[-/]\s*(20)?(\d{2})', s)
+    if m:
+        return f"{m.group(1)}-{m.group(3)}"
+    return s or None
+
 def _media_url(val):
     if not val:
         return None
@@ -37,11 +53,11 @@ def _media_url(val):
         return s
     return default_storage.url(s)
 
-def _set_public_cache_headers(resp, request, max_age=15, s_maxage=45):
+def _set_public_cache_headers(resp, request, max_age=5, s_maxage=10):
     if request.user.is_authenticated:
         resp['Cache-Control'] = 'private, no-store'
     else:
-        resp['Cache-Control'] = f'public, max-age={max_age}, s-maxage={s_maxage}, stale-while-revalidate=120'
+        resp['Cache-Control'] = f'public, max-age={max_age}, s-maxage={s_maxage}, stale-while-revalidate=30'
     return resp
 
 def _normalize_media_list(items, field_names):
@@ -378,7 +394,7 @@ def get_departments(request):
     cache_key = f"depts:{get_portal_cache_version()}"
     cached = cache.get(cache_key)
     if cached is not None:
-        return _set_public_cache_headers(Response(cached), request, max_age=20, s_maxage=60)
+        return _set_public_cache_headers(Response(cached), request)
     departments = Department.objects.prefetch_related(
         Prefetch(
             'faculty',
@@ -388,7 +404,7 @@ def get_departments(request):
     ).all()
     data = DepartmentSerializer(departments, many=True).data
     cache.set(cache_key, data, timeout=PORTAL_CACHE_TTL)
-    return _set_public_cache_headers(Response(data), request, max_age=20, s_maxage=60)
+    return _set_public_cache_headers(Response(data), request)
 
 @api_view(['GET'])
 @permission_classes([AllowAny])
@@ -399,7 +415,7 @@ def get_department_detail(request, code):
         anon_key = f"dept_detail:{ver}:{code}:0:{academic_year or ''}"
         cached = cache.get(anon_key)
         if cached is not None:
-            return _set_public_cache_headers(Response(cached), request, max_age=15, s_maxage=45)
+            return _set_public_cache_headers(Response(cached), request)
 
     department = get_object_or_404(Department, code=code)
     is_authorized = is_staff_for_dept(request.user, department.id) if request.user.is_authenticated else False
@@ -407,12 +423,12 @@ def get_department_detail(request, code):
     cache_key = f"dept_detail:{ver}:{code}:{int(is_authorized)}:{academic_year or ''}"
     cached = cache.get(cache_key)
     if cached is not None:
-        return _set_public_cache_headers(Response(cached), request, max_age=15, s_maxage=45)
+        return _set_public_cache_headers(Response(cached), request)
 
     if connection.vendor == 'postgresql':
         payload = _pg_fetch_department_detail(department.id, is_authorized, academic_year)
         cache.set(cache_key, payload, timeout=PORTAL_CACHE_TTL)
-        return _set_public_cache_headers(Response(payload), request, max_age=15, s_maxage=45)
+        return _set_public_cache_headers(Response(payload), request)
 
     serializer = DepartmentSerializer(department)
     
@@ -453,7 +469,7 @@ def get_department_detail(request, code):
         "mous": MOUSerializer(mous, many=True).data,
     }
     cache.set(cache_key, payload, timeout=PORTAL_CACHE_TTL)
-    return _set_public_cache_headers(Response(payload), request, max_age=15, s_maxage=45)
+    return _set_public_cache_headers(Response(payload), request)
 
 # Submit Contact Message
 @api_view(['POST'])
@@ -936,11 +952,17 @@ class BaseApprovalViewSet(viewsets.ModelViewSet):
         user_role = getattr(getattr(self.request.user, 'profile', None), 'role', None)
         initial_status = 'APPROVED' if user_role in ['HOD', 'MAIN_ADMIN', 'PRINCIPAL'] else 'PENDING_HOD'
         approved_by_user = self.request.user if initial_status == 'APPROVED' else None
+        extra = {}
+        if hasattr(self.queryset.model, 'academic_year'):
+            ay_raw = serializer.validated_data.get('academic_year')
+            ay_norm = _normalize_academic_year(ay_raw) if ay_raw else None
+            extra['academic_year'] = ay_norm or _get_current_academic_year()
         serializer.save(
             created_by=self.request.user,
             department=get_target_department(self.request),
             status=initial_status,
-            approved_by=approved_by_user
+            approved_by=approved_by_user,
+            **extra,
         )
         bump_portal_cache()
 
@@ -974,13 +996,26 @@ class BaseApprovalViewSet(viewsets.ModelViewSet):
         try:
             decoded_file = file_obj.read().decode('utf-8-sig', errors='ignore')
             reader = csv.DictReader(io.StringIO(decoded_file))
-            
+            req_default_ay = _normalize_academic_year(request.data.get('default_academic_year'))
+            has_ay_field = hasattr(self.queryset.model, 'academic_year')
+
             count = 0
             for row in reader:
                 cleaned_row = {k.strip('\ufeff').strip(): (v.strip() if v is not None else '') for k, v in row.items() if k}
                 if not any(cleaned_row.values()):
                     continue
 
+                # Case-insensitive column aliases (e.g. "Academic Year", "AY", "Prize")
+                lower_map = {k.lower().replace(' ', '_'): v for k, v in cleaned_row.items()}
+                if has_ay_field and not cleaned_row.get('academic_year'):
+                    for alias in ('academic_year', 'academic_yr', 'ay', 'year'):
+                        if lower_map.get(alias):
+                            cleaned_row['academic_year'] = lower_map[alias]
+                            break
+                if 'award_prize' not in cleaned_row and lower_map.get('prize'):
+                    cleaned_row['award_prize'] = lower_map['prize']
+
+                parsed_row_date = None
                 for df in date_fields:
                     if df in cleaned_row:
                         val = cleaned_row[df]
@@ -989,10 +1024,19 @@ class BaseApprovalViewSet(viewsets.ModelViewSet):
                         else:
                             for fmt in ('%Y-%m-%d', '%d-%b-%Y', '%d-%m-%Y', '%d/%m/%Y'):
                                 try:
-                                    cleaned_row[df] = datetime.strptime(val, fmt).date().isoformat()
+                                    dt_obj = datetime.strptime(val, fmt).date()
+                                    cleaned_row[df] = dt_obj.isoformat()
+                                    if parsed_row_date is None:
+                                        parsed_row_date = dt_obj
                                     break
                                 except ValueError:
                                     continue
+
+                if has_ay_field:
+                    ay_norm = _normalize_academic_year(cleaned_row.get('academic_year'))
+                    if not ay_norm and parsed_row_date is not None:
+                        ay_norm = _get_current_academic_year(parsed_row_date)
+                    cleaned_row['academic_year'] = ay_norm or req_default_ay or _get_current_academic_year()
 
                 cleaned_row['department'] = target_dept.id
                 serializer = self.get_serializer(data=cleaned_row)
@@ -1286,7 +1330,7 @@ def get_public_global_items(request):
     cache_key = f"global_pub:{get_portal_cache_version()}"
     cached = cache.get(cache_key)
     if cached is not None:
-        return _set_public_cache_headers(Response(cached), request, max_age=15, s_maxage=45)
+        return _set_public_cache_headers(Response(cached), request)
     notices = Notice.objects.select_related('department').filter(department__isnull=True, is_active=True).order_by('-date')
     downloads = Download.objects.select_related('department').filter(department__isnull=True).order_by('-id')
     payload = {
@@ -1294,7 +1338,7 @@ def get_public_global_items(request):
         "downloads": DownloadSerializer(downloads, many=True).data
     }
     cache.set(cache_key, payload, timeout=PORTAL_CACHE_TTL)
-    return _set_public_cache_headers(Response(payload), request, max_age=15, s_maxage=45)
+    return _set_public_cache_headers(Response(payload), request)
 
 @api_view(['POST'])
 def change_my_password(request):
@@ -1329,12 +1373,12 @@ def get_department_activities(request, code):
     cache_key = f"dept_act:{get_portal_cache_version()}:{code}"
     cached = cache.get(cache_key)
     if cached is not None:
-        return _set_public_cache_headers(Response(cached), request, max_age=15, s_maxage=45)
+        return _set_public_cache_headers(Response(cached), request)
     department = get_object_or_404(Department, code=code)
     if connection.vendor == 'postgresql':
         payload = _pg_fetch_department_activities(department.id)
         cache.set(cache_key, payload, timeout=PORTAL_CACHE_TTL)
-        return _set_public_cache_headers(Response(payload), request, max_age=15, s_maxage=45)
+        return _set_public_cache_headers(Response(payload), request)
     el = ExpertLecture.objects.select_related('department', 'created_by').filter(department=department, status='APPROVED').order_by('-id')
     iv = IndustrialVisit.objects.select_related('department', 'created_by').filter(department=department, status='APPROVED').order_by('-id')
     co = CoCurricularActivity.objects.select_related('department', 'created_by').filter(department=department, status='APPROVED').order_by('-id')
@@ -1348,7 +1392,7 @@ def get_department_activities(request, code):
         "alumni_talks": AlumniTalkSerializer(at, many=True).data,
     }
     cache.set(cache_key, payload, timeout=PORTAL_CACHE_TTL)
-    return _set_public_cache_headers(Response(payload), request, max_age=15, s_maxage=45)
+    return _set_public_cache_headers(Response(payload), request)
 
 
 @api_view(['GET'])
