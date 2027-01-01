@@ -1,6 +1,8 @@
 from django.shortcuts import get_object_or_404
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.models import User
+from django.core.cache import cache
+from django.db import connection
 from django.db.models import Count, Q
 from django.utils import timezone
 from rest_framework import status
@@ -24,8 +26,22 @@ from core.serializers import (
     AlumniTalkSerializer, AcademicTopperSerializer, MOUSerializer
 )
 
+PORTAL_CACHE_TTL = 45
+
+def get_portal_cache_version():
+    ver = cache.get('portal_cache_ver')
+    if ver is None:
+        ver = 1
+        cache.set('portal_cache_ver', ver, timeout=None)
+    return ver
+
+def bump_portal_cache():
+    ver = cache.get('portal_cache_ver') or 1
+    cache.set('portal_cache_ver', int(ver) + 1, timeout=None)
+
 # Helper function to log activities
 def log_user_action(user, action):
+    bump_portal_cache()
     if user.is_authenticated:
         ActivityLog.objects.create(user=user, action=action)
 
@@ -97,20 +113,35 @@ def api_user_status(request):
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def get_departments(request):
+    cache_key = f"depts:{get_portal_cache_version()}"
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return Response(cached)
     departments = Department.objects.all()
-    serializer = DepartmentSerializer(departments, many=True)
-    return Response(serializer.data)
+    data = DepartmentSerializer(departments, many=True).data
+    cache.set(cache_key, data, timeout=PORTAL_CACHE_TTL)
+    return Response(data)
 
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def get_department_detail(request, code):
-    department = get_object_or_404(Department, code=code)
-    serializer = DepartmentSerializer(department)
-    
-    # Collect related items
-    # If the user is an Editor/HOD of this department, show all (including pending). Otherwise, show only APPROVED.
-    is_authorized = is_staff_for_dept(request.user, department.id) if request.user.is_authenticated else False
     academic_year = request.query_params.get('academic_year')
+    ver = get_portal_cache_version()
+    if not request.user.is_authenticated:
+        anon_key = f"dept_detail:{ver}:{code}:0:{academic_year or ''}"
+        cached = cache.get(anon_key)
+        if cached is not None:
+            return Response(cached)
+
+    department = get_object_or_404(Department, code=code)
+    is_authorized = is_staff_for_dept(request.user, department.id) if request.user.is_authenticated else False
+
+    cache_key = f"dept_detail:{ver}:{code}:{int(is_authorized)}:{academic_year or ''}"
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return Response(cached)
+
+    serializer = DepartmentSerializer(department)
     
     if is_authorized:
         faculties = Faculty.objects.select_related('department', 'created_by', 'approved_by').filter(department=department).order_by('-is_hod', 'name')
@@ -137,7 +168,7 @@ def get_department_detail(request, code):
     notices = Notice.objects.select_related('department').filter(department=department, is_active=True).order_by('-date')
     downloads = Download.objects.select_related('department').filter(department=department)
 
-    return Response({
+    payload = {
         "department": serializer.data,
         "faculties": FacultySerializer(faculties, many=True).data,
         "notices": NoticeSerializer(notices, many=True).data,
@@ -147,7 +178,9 @@ def get_department_detail(request, code):
         "alumni_talks": AlumniTalkSerializer(alumni_talks, many=True).data,
         "toppers": AcademicTopperSerializer(toppers, many=True).data,
         "mous": MOUSerializer(mous, many=True).data,
-    })
+    }
+    cache.set(cache_key, payload, timeout=PORTAL_CACHE_TTL)
+    return Response(payload)
 
 # Submit Contact Message
 @api_view(['POST'])
@@ -337,38 +370,65 @@ def update_department_details(request, dept_id):
 def get_admin_dashboard_stats(request):
     if not is_super_admin(request.user):
         return Response({"error": "Super Admin access required."}, status=status.HTTP_403_FORBIDDEN)
-    
-    # 1. Broad counts
-    total_depts = Department.objects.count()
-    total_fac = Faculty.objects.count()
+
+    cache_key = f"admin_stats:{get_portal_cache_version()}"
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return Response(cached)
+
+    # 1. Single consolidated UNION ALL query for all per-department counts + notice total
+    fac_counts, plc_counts, el_counts, iv_counts, co_counts, ex_counts, stu_counts = {}, {}, {}, {}, {}, {}, {}
+    total_notices = 0
+    with connection.cursor() as cursor:
+        cursor.execute("""
+            SELECT 'fac' AS kind, department_id, COUNT(*) FROM core_faculty GROUP BY department_id
+            UNION ALL
+            SELECT 'plc', department_id, COUNT(*) FROM core_placement GROUP BY department_id
+            UNION ALL
+            SELECT 'el', department_id, COUNT(*) FROM core_expertlecture WHERE status = 'APPROVED' GROUP BY department_id
+            UNION ALL
+            SELECT 'iv', department_id, COUNT(*) FROM core_industrialvisit WHERE status = 'APPROVED' GROUP BY department_id
+            UNION ALL
+            SELECT 'co', department_id, COUNT(*) FROM core_cocurricularactivity WHERE status = 'APPROVED' GROUP BY department_id
+            UNION ALL
+            SELECT 'ex', department_id, COUNT(*) FROM core_extracurricularactivity WHERE status = 'APPROVED' GROUP BY department_id
+            UNION ALL
+            SELECT 'stu', department_id, COUNT(*) FROM core_student GROUP BY department_id
+            UNION ALL
+            SELECT 'not', 0, COUNT(*) FROM core_notice
+        """)
+        buckets = {
+            'fac': fac_counts, 'plc': plc_counts, 'el': el_counts,
+            'iv': iv_counts, 'co': co_counts, 'ex': ex_counts, 'stu': stu_counts,
+        }
+        for kind, dept_id, cnt in cursor.fetchall():
+            if kind == 'not':
+                total_notices = cnt
+            elif dept_id is not None and kind in buckets:
+                buckets[kind][dept_id] = cnt
+
+    departments = list(Department.objects.all())
+    total_depts = len(departments)
+    total_fac = sum(fac_counts.values())
     stats = {
         "total_departments": total_depts,
         "departments_count": total_depts,
         "total_faculty": total_fac,
         "total_faculty_count": total_fac,
-        "total_notices": Notice.objects.count(),
-        "total_expert_lectures": ExpertLecture.objects.filter(status='APPROVED').count(),
-        "total_industrial_visits": IndustrialVisit.objects.filter(status='APPROVED').count(),
-        "total_cocurricular": CoCurricularActivity.objects.filter(status='APPROVED').count(),
-        "total_extracurricular": ExtracurricularActivity.objects.filter(status='APPROVED').count(),
-        "total_placements": Placement.objects.count(),
-        "total_students": Student.objects.count(),
+        "total_notices": total_notices,
+        "total_expert_lectures": sum(el_counts.values()),
+        "total_industrial_visits": sum(iv_counts.values()),
+        "total_cocurricular": sum(co_counts.values()),
+        "total_extracurricular": sum(ex_counts.values()),
+        "total_placements": sum(plc_counts.values()),
+        "total_students": sum(stu_counts.values()),
     }
-    
+
     # 2. Activity Logs (recent 15)
     logs = ActivityLog.objects.select_related('user').order_by('-timestamp')[:15]
     stats['recent_activities'] = ActivityLogSerializer(logs, many=True).data
 
-    # 3. Department-wise stats for charts (OPTIMIZED to O(1) queries instead of O(N))
-    fac_counts = {item['department']: item['count'] for item in Faculty.objects.values('department').annotate(count=Count('id'))}
-    plc_counts = {item['department']: item['count'] for item in Placement.objects.values('department').annotate(count=Count('id'))}
-    el_counts = {item['department']: item['count'] for item in ExpertLecture.objects.filter(status='APPROVED').values('department').annotate(count=Count('id'))}
-    iv_counts = {item['department']: item['count'] for item in IndustrialVisit.objects.filter(status='APPROVED').values('department').annotate(count=Count('id'))}
-    co_counts = {item['department']: item['count'] for item in CoCurricularActivity.objects.filter(status='APPROVED').values('department').annotate(count=Count('id'))}
-    ex_counts = {item['department']: item['count'] for item in ExtracurricularActivity.objects.filter(status='APPROVED').values('department').annotate(count=Count('id'))}
-    stu_counts = {item['department']: item['count'] for item in Student.objects.values('department').annotate(count=Count('id'))}
-    
-    departments = Department.objects.all()
+    # 3. Department-wise stats for charts
     dept_stats = []
     for dept in departments:
         fac_c = fac_counts.get(dept.id, 0)
@@ -390,9 +450,10 @@ def get_admin_dashboard_stats(request):
     stats['department_wise_stats'] = dept_stats
 
     # 4. Contact messages (recent 10)
-    messages = ContactMessage.objects.order_by('-submitted_at')[:10]
+    messages = ContactMessage.objects.select_related('department').order_by('-submitted_at')[:10]
     stats['contact_messages'] = ContactMessageSerializer(messages, many=True).data
-    
+
+    cache.set(cache_key, stats, timeout=PORTAL_CACHE_TTL)
     return Response(stats)
 
 # Super Admin Manage Departments
@@ -433,10 +494,28 @@ def admin_manage_staff(request, staff_id=None):
         return Response({"error": "Super Admin access required."}, status=status.HTTP_403_FORBIDDEN)
 
     if request.method == 'GET':
-        staff_profiles = Profile.objects.exclude(role='SUPER_ADMIN').order_by('department__name', 'role')
-        users_data = []
-        for profile in staff_profiles:
-            users_data.append(UserSerializer(profile.user).data)
+        cache_key = f"admin_staff:{get_portal_cache_version()}"
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return Response(cached)
+        staff_profiles = (
+            Profile.objects
+            .select_related('user', 'department')
+            .exclude(role='SUPER_ADMIN')
+            .order_by('department__name', 'role')
+        )
+        users_data = [
+            {
+                'id': p.user.id,
+                'username': p.user.username,
+                'email': p.user.email,
+                'role': p.role,
+                'department_id': p.department_id,
+                'department_code': p.department.code if p.department else None,
+            }
+            for p in staff_profiles
+        ]
+        cache.set(cache_key, users_data, timeout=PORTAL_CACHE_TTL)
         return Response(users_data)
 
     elif request.method == 'POST':
@@ -590,6 +669,15 @@ class BaseApprovalViewSet(viewsets.ModelViewSet):
             status=initial_status,
             approved_by=approved_by_user
         )
+        bump_portal_cache()
+
+    def perform_update(self, serializer):
+        serializer.save()
+        bump_portal_cache()
+
+    def perform_destroy(self, instance):
+        instance.delete()
+        bump_portal_cache()
 
     @action(detail=False, methods=['post'], parser_classes=[MultiPartParser, FormParser])
     def upload_csv(self, request):
@@ -649,6 +737,7 @@ class BaseApprovalViewSet(viewsets.ModelViewSet):
                 else:
                     print("CSV Row Error:", serializer.errors)
                     
+            bump_portal_cache()
             return Response({'status': 'success', 'count': count})
         except Exception as e:
             return Response({'error': str(e)}, status=500)
@@ -660,6 +749,7 @@ class BaseApprovalViewSet(viewsets.ModelViewSet):
         obj.status = 'APPROVED'
         obj.approved_by = request.user
         obj.save()
+        bump_portal_cache()
         return Response({'status': 'Approved'})
 
     @action(detail=True, methods=['post'])
@@ -670,6 +760,7 @@ class BaseApprovalViewSet(viewsets.ModelViewSet):
         obj.status = 'REJECTED'
         obj.rejection_reason = reason
         obj.save()
+        bump_portal_cache()
         return Response({'status': 'Rejected'})
 
 class FacultyViewSet(BaseApprovalViewSet):
@@ -767,6 +858,7 @@ class StudentViewSet(viewsets.ModelViewSet):
                 )
                 created_count += 1
                 
+            bump_portal_cache()
             return Response({'status': 'success', 'count': created_count})
         except Exception as e:
             return Response({'error': str(e)}, status=400)
@@ -802,6 +894,15 @@ class StudentViewSet(viewsets.ModelViewSet):
         serializer.save(
             department=get_target_department(self.request)
         )
+        bump_portal_cache()
+
+    def perform_update(self, serializer):
+        serializer.save()
+        bump_portal_cache()
+
+    def perform_destroy(self, instance):
+        instance.delete()
+        bump_portal_cache()
 
     @action(detail=False, methods=['post', 'delete'])
     def bulk_delete(self, request):
@@ -874,6 +975,7 @@ def add_global_item(request, model_type):
         
     if serializer.is_valid():
         serializer.save()
+        bump_portal_cache()
         return Response(serializer.data, status=status.HTTP_201_CREATED)
     return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -894,6 +996,7 @@ def update_global_item(request, model_type, item_id):
         
     if request.method == 'DELETE':
         item.delete()
+        bump_portal_cache()
         return Response(status=status.HTTP_204_NO_CONTENT)
         
     data = request.data.copy()
@@ -901,17 +1004,24 @@ def update_global_item(request, model_type, item_id):
     serializer = serializer_class(item, data=data, partial=True)
     if serializer.is_valid():
         serializer.save()
+        bump_portal_cache()
         return Response(serializer.data)
     return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 @api_view(['GET'])
 def get_public_global_items(request):
+    cache_key = f"global_pub:{get_portal_cache_version()}"
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return Response(cached)
     notices = Notice.objects.select_related('department').filter(department__isnull=True, is_active=True).order_by('-date')
     downloads = Download.objects.select_related('department').filter(department__isnull=True).order_by('-id')
-    return Response({
+    payload = {
         "notices": NoticeSerializer(notices, many=True).data,
         "downloads": DownloadSerializer(downloads, many=True).data
-    })
+    }
+    cache.set(cache_key, payload, timeout=PORTAL_CACHE_TTL)
+    return Response(payload)
 
 @api_view(['POST'])
 def change_my_password(request):
@@ -943,19 +1053,25 @@ def change_my_password(request):
 @permission_classes([AllowAny])
 def get_department_activities(request, code):
     """Return all approved activities for a department in a single fast request."""
+    cache_key = f"dept_act:{get_portal_cache_version()}:{code}"
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return Response(cached)
     department = get_object_or_404(Department, code=code)
     el = ExpertLecture.objects.select_related('department', 'created_by').filter(department=department, status='APPROVED').order_by('-id')
     iv = IndustrialVisit.objects.select_related('department', 'created_by').filter(department=department, status='APPROVED').order_by('-id')
     co = CoCurricularActivity.objects.select_related('department', 'created_by').filter(department=department, status='APPROVED').order_by('-id')
     ex = ExtracurricularActivity.objects.select_related('department', 'created_by').filter(department=department, status='APPROVED').order_by('-id')
     at = AlumniTalk.objects.select_related('department', 'created_by', 'approved_by').filter(department=department, status='APPROVED').order_by('-id')
-    return Response({
+    payload = {
         "expert_lectures": ExpertLectureSerializer(el, many=True).data,
         "industrial_visits": IndustrialVisitSerializer(iv, many=True).data,
         "cocurricular": CoCurricularActivitySerializer(co, many=True).data,
         "extracurricular": ExtracurricularActivitySerializer(ex, many=True).data,
         "alumni_talks": AlumniTalkSerializer(at, many=True).data,
-    })
+    }
+    cache.set(cache_key, payload, timeout=PORTAL_CACHE_TTL)
+    return Response(payload)
 
 
 @api_view(['GET'])
@@ -974,6 +1090,11 @@ def get_staff_submissions(request):
 
     if not dept_id:
         return Response([])
+
+    cache_key = f"submissions:{get_portal_cache_version()}:{dept_id}:{status_param or 'ALL'}"
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return Response(cached)
 
     sources = [
         ('expert-lectures', 'Expert Lecture', ExpertLecture, ExpertLectureSerializer),
@@ -1000,6 +1121,7 @@ def get_staff_submissions(request):
             results.append(item)
 
     results.sort(key=lambda x: (x.get('created_at') or '', x.get('id') or 0), reverse=True)
+    cache.set(cache_key, results, timeout=PORTAL_CACHE_TTL)
     return Response(results)
 
 
